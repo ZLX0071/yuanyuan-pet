@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import math
+import sys
 import time
 
 from PyQt6.QtCore import QPoint, QPointF, Qt, QTimer
-from PyQt6.QtGui import QAction, QPainter
+from PyQt6.QtGui import QPen, QAction, QColor, QGuiApplication, QPainter, QPainterPath
 from PyQt6.QtWidgets import QMenu, QWidget
 
 from ..content.models import PetPack
 from .animator import StateMachine
+from .fetch import FetchBall
+from .gait import Gait
 from .physics import VerticalPhysics
 
 DRAG_THRESHOLD = 6  # px；超过视为拖拽而非点击
@@ -29,96 +32,327 @@ class PetWindow(QWidget):
         self._press_pos: QPoint | None = None
         self._moved = False
         self._walk_dir = 1
-        self._t0 = time.monotonic()
-        self._floor_bottom_y = 0.0  # 本窗口坐标系的地面 y（窗口高 = 站立高度）
+        self._step_remainder = 0.0
+        self._t0 = self._last_tick = time.monotonic()
+        self._touch_time = -math.inf
+        self._screen_name = ""
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+            | Qt.WindowType.NoDropShadowWindowHint
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        if sys.platform == "darwin":
+            self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        # Retina 位图可为 2x，Qt 窗口的坐标和尺寸始终使用逻辑点。
+        sizes = [pm.deviceIndependentSize() for frames in sm.pixmaps.values() for pm in frames]
+        self.resize(math.ceil(max(sz.width() for sz in sizes)),
+                    math.ceil(max(sz.height() for sz in sizes)))
 
-        # 窗口尺寸 = 所有状态帧的最大尺寸（缩放后）
-        pixmaps = [pm for frames in sm.pixmaps.values() for pm in frames]
-        self.resize(max(pm.width() for pm in pixmaps), max(pm.height() for pm in pixmaps))
-        self._floor_bottom_y = float(self.height())
-
+        self.ball = FetchBall()
+        self.gait = Gait(sm)
+        self.setMouseTracking(self.gait.enabled)
+        self._look_target = 0.
+        self._look_until = 0.
+        self._home_x = None
+        self._first_step = 0.
         self._physics = VerticalPhysics()
         self._anim_timer = QTimer(self)
         self._anim_timer.timeout.connect(self._tick)
-        self._anim_timer.start(33)  # ~30fps
+        self.sm.state_changed.connect(self._on_state_changed)
+
+    def _on_state_changed(self, _old, _new) -> None:
+        self.ball.hide()
+        self._step_remainder = 0.0
+        self._last_tick = time.monotonic()
+        self._home_x = None
+        self.gait.switch(_old, _new, self._last_tick, self._walk_dir)
+        self._first_step = self._last_tick + sum(r[-1] for r in self.gait.route)
+        if self.isVisible():
+            self._anim_timer.start(33)
+            self.update()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._last_tick = time.monotonic()
+        self._anim_timer.start(33)
+
+    def hideEvent(self, event) -> None:
+        self._anim_timer.stop()
+        if self.ball.isVisible() or self._home_x is not None:
+            self.sm.force(self.pack.default_state)
+        self.ball.hide()
+        if self._moved:
+            self.sm.on_event("drag_end")
+            self._physics.drop()
+        self._moved = False
+        self._press_pos = None
+        super().hideEvent(event)
 
     def apply_size(self, w: int, h: int) -> None:
-        """成长体型变化：改窗口尺寸并保持脚底不挪窝"""
-        bottom = self.y() + self.height()
+        """成长时围绕脚底中心缩放。"""
+        cx, bottom = self.x() + self.width() // 2, self.y() + self.height()
         self.resize(w, h)
-        self._floor_bottom_y = float(h)
-        self.move(self.x(), int(bottom - h))
-
-    # ---- 布局 ----
-    def place_on(self, screen) -> None:
-        """开机：从屏幕顶上方掉落，落到任务栏上沿。screen 为 QScreen。"""
-        self._screen = screen
-        geo = screen.geometry()
-        self.move(geo.left() + int(geo.width() * 0.62), geo.top() - self.height())
-        self._physics.drop()
-
-    # ---- 主循环 ----
-    def _current_geo(self):
-        """P2-1：宠物在哪块屏就用哪块屏的可用区域（拖到副屏后在那边走/落）"""
-        from PyQt6.QtGui import QGuiApplication
-        screen = QGuiApplication.screenAt(self.frameGeometry().center()) or self._screen
-        return screen.availableGeometry()
-
-    def _tick(self) -> None:
-        # 物理下落
-        if self._physics.mode == "falling":
-            geo = self._current_geo()
-            target_bottom = geo.bottom() + 1
-            # 把窗口坐标系的 floor 折算给 physics：physics 直接操作窗口 bottom 全局值
-            bottom_global = self.y() + self.height()
-            bottom_new = self._physics.update(bottom_global, float(target_bottom))
-            self.move(self.x(), int(bottom_new - self.height()))
-            if self._physics.mode == "rest":
-                print(f"[物理] 已落地：bottom_y={bottom_new:.0f}（目标 {target_bottom}），x={self.x()}", flush=True)
-        else:
-            # 行走：当前状态带 movement.speed 时水平位移
-            state = self.pack.states[self.sm.current]
-            if state.speed:
-                geo = self._current_geo()
-                x = self.x() + int(self._walk_dir * state.speed * 0.033)
-                if x < geo.left() or x + self.width() > geo.right() + 1:
-                    self._walk_dir *= -1
-                    x = max(geo.left(), min(x, geo.right() + 1 - self.width()))
-                self.move(x, self.y())
+        self.move(self._bounded_x(cx - w // 2, self._current_geo()), bottom - h)
         self.update()
 
-    # ---- 绘制：锚点 bottom_center + 呼吸 + 移动时摇摆 ----
+    def place_on(self, screen) -> None:
+        self._screen_name = screen.name()
+        geo = screen.availableGeometry()
+        self.move(self._bounded_x(geo.left() + int(geo.width() * 0.62), geo),
+                  max(geo.top(), geo.bottom() + 1 - self.height() - 98))
+        self._physics.drop()
+
+    def _current_geo(self):
+        # 屏幕拔出后，原 QScreen 可能已被销毁。下落时也不能误选正上方的屏幕。
+        for screen in QGuiApplication.screens():
+            if screen.name() == self._screen_name:
+                return screen.availableGeometry()
+        screen = QGuiApplication.primaryScreen()
+        self._screen_name = screen.name()
+        return screen.availableGeometry()
+
+    def _bounded_x(self, x, geo):
+        return max(geo.left(), min(x, geo.right() + 1 - self.width()))
+
+    def set_roaming(self, enabled: bool) -> None:
+        """关闭自主散步仍允许手动遛狗。"""
+        self.sm.roaming = enabled
+        if not enabled and self.pack.states[self.sm.current].speed:
+            self.sm.force(self.pack.default_state)
+
+    def go_home(self) -> None:
+        if self._moved:
+            return
+        geo = self._current_geo()
+        self._physics.mode = "rest"
+        self.move(self._bounded_x(geo.right() + 1 - self.width() - 24, geo),
+                  geo.bottom() + 1 - self.height())
+        self.sm.note_interaction()
+        self.sm.force("sleep" if "sleep" in self.pack.states else self.pack.default_state, 60)
+
+    def return_home(self):
+        if not self.gait.enabled or self._moved:
+            self.go_home()
+            return
+        geo = self._current_geo()
+        target = self._bounded_x(geo.right() + 1 - self.width() - 24, geo)
+        if abs(target - self.x()) < 8:
+            self.go_home()
+            return
+        self.ball.hide()
+        self._walk_dir = 1 if target > self.x() else -1
+        self.sm.note_interaction()
+        self.sm.force("walk", 3 + abs(target-self.x())/80)
+        self._home_x = target
+
+    def play_fetch(self):
+        if not self.isVisible() or "play" not in self.pack.states or not self.take_walk():
+            return False
+        self._physics.mode = "rest"
+        geo = self._current_geo()
+        distance = min(round(self.width()*1.95), 270, geo.width() // 3) if self.gait.enabled else min(240, geo.width() // 3)
+        target = self._bounded_x(self.x() + distance * self._walk_dir, geo)
+        if self.gait.enabled:
+            self.ball.diameter = max(12,round(self.width()*74/self.gait.WIDTH))
+        self.ball.toss(geo, self.x() + self.width() // 2, target + self.width() // 2,
+                       self.height(), time.monotonic())
+        return True
+
+    def take_walk(self) -> bool:
+        state = next((name for name, st in self.pack.states.items() if st.speed), None)
+        self._home_x = None
+        self.ball.hide()
+        if not state or self._moved:
+            return False
+        self._walk_dir = 1 if self.frameGeometry().center().x() < self._current_geo().center().x() else -1
+        self.sm.note_interaction()
+        return self.sm.force(state, 10)
+
+    def _move_stride(self, target, floor, clip):
+        if self.gait.enabled:
+            self.gait.advance(target - self.x(), self.width(), clip)
+        self.move(target, floor-self.height())
+
+    def _walk(self, geo, speed: float, dt: float) -> None:
+        # 30 px/s × 33 ms = 0.99；必须把零头带到下一帧，否则永远不会走。
+        distance = self._step_remainder + abs(speed) * dt
+        step = int(distance)
+        self._step_remainder = distance - step
+        x = self.x() + self._walk_dir * step
+        bounded = self._bounded_x(x, geo)
+        if self._home_x is not None:
+            self._home_x = self._bounded_x(self._home_x, geo)
+            if (self._home_x-bounded)*self._walk_dir <= 0:
+                self._move_stride(self._home_x, geo.bottom()+1, "run")
+                self._home_x = None
+                self.sm.force("sleep", 60)
+                return
+        self._move_stride(bounded, geo.bottom()+1, "run" if self._home_x is not None else "walk")
+        if bounded != x:
+            if self.gait.enabled:
+                self.gait.reverse(time.monotonic(), self._walk_dir)
+            self._walk_dir *= -1
+
+    def _tick(self) -> None:
+        now = time.monotonic()
+        dt = min(now - self._last_tick, 0.1)
+        self._last_tick = now
+        state = self.pack.states[self.sm.current]
+        falling = self._physics.mode == "falling"
+        if self._press_pos is None:
+            geo = self._current_geo()
+            floor = geo.bottom() + 1
+            if falling:
+                bottom = self._physics.update(self.y() + self.height(), float(floor))
+                self.move(self._bounded_x(self.x(), geo), round(bottom) - self.height())
+            elif self.gait.transitioning(now):
+                if self.ball.isVisible():
+                    self.ball.step(now)
+            elif self.ball.isVisible():
+                elapsed = self.ball.step(now)
+                progress = min(1., max(0., (elapsed-.22)/1.55))
+                if self.gait.enabled:
+                    progress = min(1., max(0., (elapsed-.31)/1.38))
+                    # Short acceleration and braking zones, near constant stride in between.
+                    progress = progress*progress*(3-2*progress)*.38 + progress*.62
+                reach = 167*self.width()/self.gait.WIDTH if self.gait.enabled else 0
+                x = self.ball.start + (self.ball.end-self.ball.start-self._walk_dir*reach)*progress
+                self._move_stride(self._bounded_x(round(x-self.width()/2), geo), floor, "run")
+                if progress >= 1 or floor != self.ball.floor:
+                    self.ball.hide()
+                    self.sm.force("play", 3)
+                    if "caught" in self.actions:
+                        QTimer.singleShot(510, self._celebrate_catch)
+            elif state.speed:
+                speed = state.speed
+                if self.gait.enabled:
+                    speed = self.width() * (1.65 if self._home_x is not None else .42)
+                    speed *= min(1., max(0., (now - self._first_step) / .18))
+                self._walk(geo, speed, dt)
+            else:
+                # Dock 变化、显示器拔出或分辨率改变后重新贴齐地面。
+                pos = QPoint(self._bounded_x(self.x(), geo), floor - self.height())
+                if self.pos() != pos:
+                    self.move(pos)
+        turning = self.gait.glance(self._look_target if now < self._look_until else 0., dt)
+        active = turning or falling or state.speed or self.gait.route or self._moved or now - self._touch_time < 0.8
+        interval = 33 if active else (200 if self.sm.current == "sleep" else 125)
+        if len(self.sm.pixmaps[self.sm.current]) > 1 and state.fps > 0:
+            interval = min(interval, max(33, int(1000 / state.fps)))
+        if interval != self._anim_timer.interval():
+            self._anim_timer.setInterval(interval)
+        self.update()
+
+    def _celebrate_catch(self):
+        if self.isVisible() and self.sm.current == "play" and not (self.focus and self.focus.on):
+            self.actions["caught"]()
+
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        pm = self.sm.current_pixmap()
-        t = time.monotonic() - self._t0
+        now = time.monotonic()
+        if self.gait.enabled:
+            pm, face = self.gait.sample(now, self._walk_dir)
+        else:
+            pm = self.sm.current_pixmap()
+            face = self._walk_dir if self.pack.states[self.sm.current].speed else 1
+        size = pm.deviceIndependentSize()
+        t = now - self._t0
         state = self.pack.states[self.sm.current]
-        breathe = 1.0 + 0.025 * math.sin(2 * math.pi * t / 3.0)
-        tilt = 3.0 * math.sin(2 * math.pi * t / 1.6) if state.speed else 0.0
-
+        phase = t * math.tau / (4.5 if self.sm.current == "sleep" else 3.2)
+        # 吸气时回到原高；绝不把头顶挤出画布。
+        scale = 0.99 + 0.01 * math.sin(phase)
+        tilt = 0.0
+        if self.gait.enabled:
+            scale = 1.0
+        elif state.speed:
+            tilt = self._walk_dir * 2.0 * math.sin(math.tau * t * 1.25)
+            scale -= 0.023 * abs(math.sin(math.tau * t * 1.25))
+        elif self._moved:
+            tilt = 3 * math.sin(math.tau * t)
         cx = self.width() / 2
-        bottom = self._floor_bottom_y
-        painter.translate(cx, bottom)
+        painter.save()
+        painter.translate(cx, self.height())
         painter.rotate(tilt)
-        painter.scale(1.0, breathe)
-        painter.drawPixmap(QPointF(-pm.width() / 2, -pm.height()), pm)
+        painter.scale(face, scale)
+        painter.drawPixmap(QPointF(-size.width() / 2, -size.height()), pm)
+        painter.restore()
+
+        if self.pack.path.name == "yuanyuan-silk" and not self.gait.route:
+            self._paint_accents(painter, t)
+
+        # 小爱心缓缓上浮再淡出，完全在窗口内绘制，不额外创建置顶窗口。
+        progress = (now - self._touch_time) / 0.8
+        if 0 <= progress < 1:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.translate(self.width() * 0.85, 12 + 25 * (1 - progress) ** 2)
+            painter.setOpacity(min(1.0, 3 * (1 - progress)))
+            heart = QPainterPath()
+            heart.moveTo(0, 8)
+            heart.cubicTo(-19, -4, -5, -13, 0, -5)
+            heart.cubicTo(5, -13, 19, -4, 0, 8)
+            painter.fillPath(heart, QColor("#ff7989"))
+
+    def _paint_accents(self, p, t):
+        """Lightweight, local effects above the sleeping muzzle and bath foam."""
+        if self.sm.current not in ("sleep", "bath"):
+            return
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.scale(self.width()/115, self.height()/90)
+        sleeping = self.sm.current == "sleep"
+        for i in range(2 if sleeping else 3):
+            u = (t/(3.3 if sleeping else 2.4) + i/(2 if sleeping else 3)) % 1
+            p.save()
+            p.setOpacity(math.sin(math.pi*u)**0.8)
+            if sleeping:
+                p.translate(78+14*u, 31-21*u)
+                p.scale(0.55+u*.6, 0.55+u*.6)
+                z = QPainterPath()
+                z.moveTo(-3,-3)
+                z.lineTo(3,-3)
+                z.lineTo(-3,3)
+                z.lineTo(3,3)
+                for color, width in (("#80604d43",3.6),("#fff6db",1.9)):
+                    pen = QPen(QColor(color),width)
+                    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                    p.strokePath(z,pen)
+            else:
+                p.translate((19 if i==1 else 95)+4*math.sin(6*u+i),69-60*u)
+                p.setPen(QPen(QColor("#dceaff"),.9))
+                p.setBrush(QColor(158,227,255,95))
+                p.drawEllipse(QPointF(),3+i,3+i)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor("#ffffff"))
+                p.drawEllipse(QPointF(-1,-1.4),1.,1.)
+            p.restore()
+        p.restore()
 
     # ---- 鼠标：点击 / 双击 / 拖拽 ----
     def mousePressEvent(self, e) -> None:
         if e.button() == Qt.MouseButton.LeftButton:
             self._press_pos = e.globalPosition().toPoint()
+            self._drag_offset = self._press_pos - self.pos()
             self._moved = False
+
+    def leaveEvent(self, event):
+        self._look_until = 0.
+        super().leaveEvent(event)
 
     def mouseMoveEvent(self, e) -> None:
         if self._press_pos is None:
+            if self.gait.enabled and self.sm.current == "idle":
+                # Only local hover events. Don't request global cursor access.
+                self._look_target = max(-1.,min(1.,(e.position().x()/self.width()-.5)*2.7))
+                self._look_until = time.monotonic()+1.1
+                if self.isVisible() and self._anim_timer.interval() > 33:
+                    self._anim_timer.setInterval(33)
             return
         delta = e.globalPosition().toPoint() - self._press_pos
         if not self._moved and delta.manhattanLength() > DRAG_THRESHOLD:
@@ -126,7 +360,7 @@ class PetWindow(QWidget):
             self._physics.mode = "rest"
             self.sm.on_event("drag_start")
         if self._moved:
-            self.move(e.globalPosition().toPoint() - QPoint(self.width() // 2, self.height() - 8))
+            self.move(e.globalPosition().toPoint() - self._drag_offset)
 
     def mouseReleaseEvent(self, e) -> None:
         if e.button() != Qt.MouseButton.LeftButton or self._press_pos is None:
@@ -134,20 +368,51 @@ class PetWindow(QWidget):
         self._press_pos = None
         if self._moved:
             self._moved = False
+            screen = QGuiApplication.screenAt(e.globalPosition().toPoint())
+            if screen is not None:
+                self._screen_name = screen.name()
+            geo = self._current_geo()
+            self.move(self._bounded_x(self.x(), geo),
+                      max(geo.top(), min(self.y(), geo.bottom() + 1 - self.height())))
             self.sm.on_event("drag_end")
-            self._physics.drop()  # 松手 → 从当前位置掉落
+            self._physics.drop()
+            self._anim_timer.start(33)
         else:
+            self._touch_time = time.monotonic()
+            self._anim_timer.start(33)
+            sleeping = self.sm.current in ("sleep", "dozy")
             self.sm.on_event("click")
+            if self.gait.enabled and sleeping:
+                return
             # 部位互动：点头部的点击视为"摸头"（大肥鱼拆解吸收项）
-            if e.position().y() < self.height() * 0.45 and "head_pat" in self.actions:
+            height = self.sm.current_pixmap().deviceIndependentSize().height()
+            head = e.position().y() < self.height() - height * .55
+            if self.gait.enabled:
+                x, y = e.position().x()/self.width(), e.position().y()/self.height()
+                if self.sm.current == "walk":
+                    head = (x if self._walk_dir > 0 else 1-x) > .52 and y < .66
+                else:
+                    head = y < .62
+            if head and "head_pat" in self.actions:
                 self.actions["head_pat"]()
+            elif self.gait.enabled:
+                self._touch_time = -math.inf
+                self.sm.force("excited", 1.15)
 
     def mouseDoubleClickEvent(self, e) -> None:
         if e.button() == Qt.MouseButton.LeftButton:
-            self.sm.on_event("double_click")
+            if self.gait.enabled:
+                self._press_pos = None
+                self._touch_time = -math.inf
+                self.take_walk()
+            else:
+                self.sm.on_event("double_click")
 
     # ---- 右键菜单（喂食/摸摸头/玩球/握手/洗澡/说话/静默；设置为 M5 占位）----
     def contextMenuEvent(self, _event) -> None:
+        if "panel" in self.actions:
+            self.actions["panel"]()
+            return
         menu = QMenu(self)
         items = (("喂食", "feed"), ("摸摸头", "pet"), ("玩球", "play_ball"),
                  ("握手", "shake"), ("洗澡", "bath"), ("跟缘缘说话", "chat"))

@@ -79,7 +79,8 @@ class SenseAggregator:
             self._fired["typing_burst"] = now
             self.out.append("typing_burst")
 
-        if (now - self.episode_start >= self.work_s
+        if (not self._away and now - self.last_input <= self.break_gap_s
+                and now - self.episode_start >= self.work_s
                 and now - self._fired["work_marathon"] >= self.marathon_cd_s):
             self._fired["work_marathon"] = now
             self.episode_start = now  # 段落重置，下一个周期再报

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import math
+import os
 import datetime
 import json
 import queue
@@ -29,6 +31,7 @@ from yuanyuan.content.models import PetPack
 from yuanyuan.content.pack_import import ImportError_ as PackImportError
 from yuanyuan.content.pack_import import import_pack_zip
 from yuanyuan.content.pack_loader import PackError, load_pack
+from yuanyuan.engine.companion import CompanionPanel
 from yuanyuan.engine.animator import StateMachine
 from yuanyuan.engine.notes_dialog import NotesDialog
 from yuanyuan.engine.bubble import Bubble, ChatInput
@@ -49,34 +52,78 @@ if getattr(sys, "frozen", False):
 else:
     PROJ_ROOT = Path(__file__).resolve().parents[2]
 
-APP_VERSION = "1.1.0"
+SOURCE_ROOT = PROJ_ROOT
+if sys.platform == "darwin" and getattr(sys, "frozen", False):
+    PROJ_ROOT = Path.home() / "Library" / "Application Support" / "YuanyuanPet"
+if os.environ.get("YUANYUAN_PROFILE"):
+    PROJ_ROOT = Path(os.environ["YUANYUAN_PROFILE"]).resolve()
+
+APP_VERSION = "1.4.0"
+SILK_PACK = "yuanyuan-silk"
+PACK_LABELS = {
+    SILK_PACK: "缘缘 · 奶油卷毛",
+    "yuanyuan": "缘缘 · 经典图册",
+    "yuanyuan-3d": "缘缘 · 奶油绒 3D",
+}
+HOTKEY = "" if sys.platform == "darwin" else " (Ctrl+Alt+Y)"
 RELEASE_API = "https://api.github.com/repos/ZLX0071/yuanyuan-pet/releases/latest"
 
 INTERACTION_MENU = (("喂食", "feed"), ("摸摸头", "pet"), ("玩球", "play_ball"),
                     ("握手", "shake"), ("洗澡", "bath"))
 
 
+def _default_pack(packs: list[Path], ui: dict) -> Path | None:
+    """首次升级缘缘时切换造型，之后保持上次的显式选择。"""
+    available = {folder.name: folder for folder in packs}
+    last = ui.get("last_pack")
+    if not ui.get("seen_silk") and last in ("yuanyuan", "yuanyuan-3d") and SILK_PACK in available:
+        return available[SILK_PACK]
+    for name in (last, SILK_PACK, "yuanyuan-3d", "yuanyuan"):
+        if isinstance(name, str) and name in available:
+            return available[name]
+    return min(packs, default=None)
+
+
+def _remember_pack(config_path: Path, name: str, silk_available: bool) -> None:
+    """仅在加载成功后写入，保留其他偏好及先前的迁移标记。"""
+    ui = load_config(config_path).get("ui") or {}
+    if silk_available:
+        ui["seen_silk"] = True
+    ui.update(last_pack=name, seen_studio=True)
+    save_section(config_path, "ui", ui)
+
+
+def _size_key(name: str) -> str:
+    # 两个小体型版本沿用同一份尺寸设置，经典图册仍独立。
+    return "scale_studio" if name in ("yuanyuan-3d", SILK_PACK) else "scale"
+
+
 def _tray_icon_pixmap() -> QPixmap:
-    """托盘图标：40x40 奶白圆团（与 PoC 同款画风）"""
-    pm = QPixmap(40, 40)
-    pm.fill(QColor(0, 0, 0, 0))
+    """菜单栏的小爪印。"""
+    pm = QPixmap(44, 44)
+    pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setBrush(QColor(248, 238, 220))
-    p.setPen(QColor(210, 195, 170))
-    p.drawEllipse(4, 6, 32, 30)
-    p.setBrush(QColor(60, 45, 40))
-    p.setPen(QColor(60, 45, 40))
-    p.drawEllipse(13, 17, 4, 6)
-    p.drawEllipse(23, 17, 4, 6)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#f6d7aa"))
+    for x, y in ((3,13),(12,5),(23,5),(32,13)):
+        p.drawEllipse(x, y, 9, 12)
+    p.drawEllipse(13,19,18,17)
+    p.drawEllipse(9,24,16,14)
+    p.drawEllipse(19,24,16,14)
     p.end()
+    pm.setDevicePixelRatio(2)
     return pm
 
 
 def _make_tray(app: QApplication, actions: dict, reminders: ReminderScheduler,
                rebuild_switch=None) -> tuple[QSystemTrayIcon, dict]:
-    tray = QSystemTrayIcon(QIcon(_tray_icon_pixmap()), app)
+    icon = QIcon(_tray_icon_pixmap())
+    icon.setIsMask(sys.platform == "darwin")
+    tray = QSystemTrayIcon(icon, app)
     menu = QMenu()
+    menu.addAction("打开陪伴面板").triggered.connect(lambda: actions["panel"]())
+    menu.addSeparator()
     for label, key in INTERACTION_MENU:
         act = QAction(label, menu)
         act.triggered.connect(lambda _=False, k=key: actions[k]())
@@ -88,15 +135,17 @@ def _make_tray(app: QApplication, actions: dict, reminders: ReminderScheduler,
     a_focus = QAction("开始专注 (25 分钟)", menu)
     a_focus.triggered.connect(lambda: actions["toggle_focus"]())
     menu.addAction(a_focus)
-    a_silent = QAction("静默模式 (Ctrl+Alt+Y)", menu)
+    a_silent = QAction("暂时隐藏" + HOTKEY, menu)
     a_silent.triggered.connect(lambda: actions["toggle_silent"]())
     menu.addAction(a_silent)
+    reminder_refs = {}
     menu_rem = menu.addMenu("提醒")
     for kind, label in (("water", "喝水提醒"), ("rest", "久坐提醒")):
         ra = QAction(label, menu_rem)
         ra.setCheckable(True)
         ra.setChecked(reminders.is_enabled(kind))
-        ra.toggled.connect(lambda on, k=kind: reminders.set_enabled(k, on))
+        reminder_refs[kind] = ra
+        ra.triggered.connect(lambda on, k=kind: actions["reminder"](k, on))
         menu_rem.addAction(ra)
     menu.addSeparator()
     a_import = QAction("导入宠物包…", menu)
@@ -104,7 +153,7 @@ def _make_tray(app: QApplication, actions: dict, reminders: ReminderScheduler,
     menu.addAction(a_import)
     menu_switch = menu.addMenu("切换宠物")
     if rebuild_switch:
-        menu_switch.aboutToShow.connect(rebuild_switch)
+        menu_switch.aboutToShow.connect(lambda: rebuild_switch(menu_switch))
     a_set = QAction("设置", menu)
     a_set.triggered.connect(lambda: actions["settings"]())
     menu.addAction(a_set)
@@ -120,7 +169,7 @@ def _make_tray(app: QApplication, actions: dict, reminders: ReminderScheduler,
     quit_act.triggered.connect(app.quit)
     tray.setContextMenu(menu)
     tray.show()
-    return tray, {"silent": a_silent, "focus": a_focus}
+    return tray, {"silent": a_silent, "focus": a_focus, "menu": menu, "reminders": reminder_refs}
 
 
 def main(argv: list[str]) -> int:
@@ -133,22 +182,23 @@ def main(argv: list[str]) -> int:
             pass
 
     # 便携版首次运行：把内置宠物包释放到可写目录（必须在参数解析前，默认包路径依赖它）
-    if getattr(sys, "frozen", False):
-        bundled = Path(getattr(sys, "_MEIPASS", "")) / "pets"
+    if getattr(sys, "frozen", False) or PROJ_ROOT != SOURCE_ROOT:
+        bundled = Path(getattr(sys, "_MEIPASS", SOURCE_ROOT)) / "pets"
         target = PROJ_ROOT / "pets"
-        if bundled.is_dir() and not target.is_dir():
+        if bundled.is_dir() and bundled != target:
             import shutil
-            shutil.copytree(bundled, target)
+            for folder in bundled.iterdir():
+                if folder.is_dir() and not (target / folder.name).exists():
+                    shutil.copytree(folder, target / folder.name)
             print(f"[便携版] 宠物包已释放到 {target}")
 
     parser = argparse.ArgumentParser(description="缘缘桌宠")
     default_pack = PROJ_ROOT / "pets"
-    packs = sorted(d for d in default_pack.iterdir() if d.is_dir()) if default_pack.is_dir() else []
-    if len(packs) > 1:  # 上次玩的那只优先，其次缘缘（P0-1）
-        last = str((load_config(PROJ_ROOT / "data" / "config.json").get("ui") or {}).get("last_pack", ""))
-        packs.sort(key=lambda p: (p.name != last, p.name != "yuanyuan", p.name))
-    parser.add_argument("--pack", type=Path, default=packs[0] if packs else None,
-                        help="宠物包目录（默认取 pets/ 下第一个）")
+    packs = [f.parent for f in default_pack.glob("*/manifest.json") if f.is_file()]
+    config_path = PROJ_ROOT / "data" / "config.json"
+    ui = load_config(config_path).get("ui") or {}
+    parser.add_argument("--pack", type=Path, default=_default_pack(packs, ui),
+                        help="宠物包目录（首次默认缘缘 · 奶油卷毛，之后记住选择）")
     parser.add_argument("--smoke", type=float, default=0.0,
                         help="冒烟测试：运行 N 秒后自动退出并截图")
     parser.add_argument("--fast-life", type=float, default=1.0,
@@ -203,32 +253,42 @@ def main(argv: list[str]) -> int:
         return 1
     # 记住这只宠物（P0-1）
     try:
-        save_section(PROJ_ROOT / "data" / "config.json", "ui",
-                     {**(load_config(PROJ_ROOT / "data" / "config.json").get("ui") or {}),
-                      "last_pack": pack.path.name})
+        _remember_pack(config_path, pack.path.name, (default_pack / SILK_PACK) in packs)
     except OSError as e:
         print(f"⚠ 记不住上次宠物（{e}）", flush=True)
     print(pack.summary())
     for w in pack.warnings:
         print(f"⚠ {w}")
 
-    app = QApplication(argv)
+    app = QApplication([sys.argv[0], *argv])
+    app.setApplicationName("缘缘桌宠")
     app.setQuitOnLastWindowClosed(False)
 
     # 养成层
     save = Save(PROJ_ROOT / "data" / f"pet-{pack.name}.db")
     evolution = Evolution(pack, save)
+    size_key = _size_key(pack.path.name)
+    pack.scale = save.get(size_key, pack.scale)
     schedule = ScheduleEngine(save, set(pack.states))  # X1 作息还原
     print(f"[养成] {evolution.summary()}（第 {evolution.day_count()} 天 / 连续 {evolution.streak} 天）"
           + (" · 作息还原已启用" if schedule.enabled else ""))
 
     # AI 层（T4.1）：配置缺失时优雅降级；holder 支持设置界面热替换
-    ai_holder: dict = {"cfg": load_ai_config(PROJ_ROOT / "data" / "config.json"), "provider": None}
+    try:
+        cfg = load_ai_config(PROJ_ROOT / "data" / "config.json")
+    except AIError as e:
+        print(f"[AI] {e}")
+        cfg = None
+    ai_holder: dict = {"cfg": cfg, "provider": None}
     if ai_holder["cfg"]:
-        ai_holder["provider"] = Provider(ai_holder["cfg"])
+        try:
+            ai_holder["provider"] = Provider(ai_holder["cfg"])
+        except AIError as e:
+            print(f"[AI] {e}")
+    if ai_holder["provider"]:
         print(f"[AI] 已接入 {ai_holder['provider'].model}（月度额度 {int(ai_holder['cfg']['monthly_token_budget']):,} tokens）")
     else:
-        print("[AI] 未配置（data/config.json），对话功能停用，其余一切正常")
+        print("[AI] 未配置，可用本地口令")
 
     # 素材（T5.1 内存优化）：不再常驻原始帧副本，重建时直接从磁盘读
     def build_scaled(multiplier: float) -> dict:
@@ -237,14 +297,17 @@ def main(argv: list[str]) -> int:
             frames = []
             for p in st.frame_paths:
                 pm = QPixmap(str(p))
-                frames.append(pm.scaled(round(pm.width() * multiplier),
-                                        round(pm.height() * multiplier),
-                                        Qt.AspectRatioMode.KeepAspectRatio,
-                                        Qt.TransformationMode.SmoothTransformation))
+                dpr = 2 if any(s.devicePixelRatio() > 1 for s in app.screens()) else 1
+                scaled = pm.scaled(max(1, round(pm.width() * multiplier) * dpr),
+                                   max(1, round(pm.height() * multiplier) * dpr),
+                                   Qt.AspectRatioMode.KeepAspectRatio,
+                                   Qt.TransformationMode.SmoothTransformation)
+                scaled.setDevicePixelRatio(dpr)
+                frames.append(scaled)
             result[name] = frames
         return result
 
-    sm = StateMachine(pack, build_scaled(pack.scale * evolution.stage_scale()))
+    sm = StateMachine(pack, build_scaled(pack.scale * evolution.stage_scale()), evolution.as_dict)
     _t0 = time.monotonic()
     sm.state_changed.connect(
         lambda old, new: print(f"[状态] +{time.monotonic() - _t0:6.1f}s {old} → {new}", flush=True)
@@ -253,14 +316,14 @@ def main(argv: list[str]) -> int:
     tray_holder: dict = {}
     silent = {"on": False}
     fullscreen = {"on": False}
-    focus = FocusTimer()
+    focus = FocusTimer(save.get("focus_duration", 1500))
     sm.focus = focus  # 专注时引擎抑制自动行为（安静陪坐）
     calendar_watch = CalendarWatch(PROJ_ROOT / "data")
 
     def apply_stage_scale() -> None:
         sm.pixmaps = build_scaled(pack.scale * evolution.stage_scale())
-        window.apply_size(max(pm.width() for pms in sm.pixmaps.values() for pm in pms),
-                          max(pm.height() for pms in sm.pixmaps.values() for pm in pms))
+        sizes = [pm.deviceIndependentSize() for frames in sm.pixmaps.values() for pm in frames]
+        window.apply_size(math.ceil(max(z.width() for z in sizes)), math.ceil(max(z.height() for z in sizes)))
         import gc
         gc.collect()  # P2-3：立即回收被替换的旧帧集，压平 RSS 高水位
 
@@ -272,7 +335,7 @@ def main(argv: list[str]) -> int:
 
     def build_system() -> str:
         persona = (pack.personality or {}).get("prompt", "你是一只可爱的桌宠小狗。")
-        return (f"{persona}\n当前状态：{evolution.stage}期，饱食 {evolution.hunger:.0f}，"
+        return (f"{persona}\n当前状态：{evolution.stage}，饱食 {evolution.hunger:.0f}，"
                 f"心情 {evolution.mood:.0f}，亲密度 {evolution.intimacy:.0f}，"
                 f"你们已经陪伴 {evolution.day_count()} 天，连续陪伴 {evolution.streak} 天。"
                 "用一两句话回复，像狗狗一样说话，可以偶尔提到当前状态。"
@@ -327,7 +390,27 @@ def main(argv: list[str]) -> int:
                 bubble.show_text(msg, 20)
             return
         if ai_holder["provider"] is None:
-            msg = "（还没有配置 AI 服务：右键 → 设置里填上就能聊啦）"
+            command = text.strip(" ！!。～~")
+            choices = {"握手": ("shake", "给你爪爪！"), "玩球": ("play_ball", "我去追球啦！"),
+                       "摸摸": ("pet", "再摸一下嘛。"), "散步": ("walk", "出发！"),
+                       "晚安": ("home", "晚安，明天见。")}
+            if command in choices:
+                key, msg = choices[command]
+                if key in ("walk", "home") or key in (pack.life_interactions or {}) or key == "pet":
+                    actions[key]()
+                else:
+                    msg = "我还没学会这个动作。"
+            elif command in ("你好", "缘缘", "我回来了"):
+                sm.force(pack.startup_state or pack.default_state, 3)
+                msg = "你回来啦！我一直在等你。"
+            elif text.startswith("记一下") and text[3:].strip(" ：:"):
+                import uuid
+                body = text[3:].strip(" ：:")
+                add_note(save, {"id": uuid.uuid4().hex, "text": body, "due": None,
+                                "reminded": False, "created": datetime.datetime.now().isoformat()})
+                msg = "记在本机啦，这条没有定时提醒。"
+            else:
+                msg = "我现在只听得懂本地口令。试试「玩球」「握手」「散步」「晚安」或「记一下 买狗粮」。"
             if chat_window.isVisible():
                 chat_window.append("pet", msg)
             else:
@@ -380,21 +463,39 @@ def main(argv: list[str]) -> int:
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def on_head_pat() -> None:
-        """部位互动：摸头（大肥鱼拆解吸收项）"""
-        sm.force("excited", 2)
-        bubble.place_above(window.frameGeometry())
-        bubble.show_text("汪汪！", 4)
+    last_pat = -100.
+    def on_head_pat():
+        nonlocal last_pat
+        now = time.monotonic()
+        if now-last_pat < 1.7 and sm.current == "pet":
+            sm.note_interaction()
+            sm.force("pet", 1.65)
+        else:
+            on_interact("pet")
+        last_pat = now
 
     def on_interact(iid: str) -> None:
+        bubble.hide()
         sm.note_interaction()  # 菜单交互重置闲置/睡觉计时
         result = evolution.do(iid)
         if result and result[0] == "__cooldown__":
             bubble.place_above(window.frameGeometry())
             bubble.show_text("（刚刚才做过啦，休息一下嘛）", 5)
             return
-        if result and result[0]:
+        fetching = (iid == "play_ball" and result and result[0] == "play" and
+                    not focus.on and window.play_fetch())
+        if result and result[0] and not fetching:
             sm.force(result[0], result[1])
+        if result and not fetching and pack.path.name.startswith("yuanyuan") and not focus.on:
+            lines = {
+                "feed": ("碗底也舔干净啦！", "再来一小口？"),
+                "pet": ("嘿嘿，再摸摸耳朵嘛。", "最喜欢你啦！"),
+                "play_ball": ("接住！这次换你扔。", "球球捡回来啦！"),
+                "bath": ("别忘了帮我吹耳朵呀。", "洗完又是小白云啦！"),
+                "shake": ("拉钩，明天也要一起玩。", "给你一只小爪爪。"),
+            }
+            if iid in lines and iid != "pet":
+                bubble.show_text(random.choice(lines[iid]), 2.6)
         stage = evolution.check_growth()
         if stage:
             print(f"[成长] 🎉 亲密度够了，缘缘进入「{stage}」！", flush=True)
@@ -403,25 +504,31 @@ def main(argv: list[str]) -> int:
         print(f"[养成] {iid}: {evolution.summary()}", flush=True)
         refresh_tooltip()
 
-    actions: dict = {key: (lambda k=key: on_interact(k)) for key, _ in INTERACTION_MENU}
+    actions: dict = {key: (lambda k=key: on_interact(k)) for _, key in INTERACTION_MENU}
 
     def toggle_silent() -> None:
         silent["on"] = not silent["on"]
         (window.hide if silent["on"] else window.show)()
-        tray_refs["silent"].setText("取消静默 (Ctrl+Alt+Y)" if silent["on"] else "静默模式 (Ctrl+Alt+Y)")
+        if silent["on"]:
+            bubble.hide()
+            panel.hide()
+        tray_refs["silent"].setText(("叫回来" if silent["on"] else "暂时隐藏") + HOTKEY)
         refresh_tooltip()
         print(f"[静默] {'开启：宠物隐藏，提醒暂停' if silent['on'] else '关闭'}", flush=True)
 
     def open_chat() -> None:
         chat_window.load_history(save.get("chat_history", []) or [])
+        if not ai_holder["provider"]:
+            chat_window.append("pet", "本地模式 · 试试「握手」「玩球」「摸摸」「散步」「晚安」或「记一下 买狗粮」。自由聊天可在设置里开启 AI。")
         chat_window.show()
+        chat_window.activateWindow()
         chat_window.raise_()
         chat_window.edit.setFocus()
 
     def toggle_focus() -> None:
         if focus.on:
             focus.cancel()
-            tray_refs["focus"].setText("开始专注 (25 分钟)")
+            sync_focus_label()
             bubble.show_text("（专注取消啦，随时再叫我陪你）", 6)
             print("[专注] 已取消", flush=True)
         else:
@@ -439,25 +546,65 @@ def main(argv: list[str]) -> int:
     chat_input.send_requested.connect(send_chat)
 
     window = PetWindow(pack, sm, actions=actions, silent=silent, focus=focus)
-    window.place_on(app.primaryScreen())
-    # P0-1：站回上次的位置（仍然从空中掉落到那个点）
+    bubble.anchor = window
+    actions["caught"] = lambda: bubble.show_text("球球捡回来啦！", 2.4)
+    window.set_roaming(save.get("roaming", True))
+    def follow_pet(_old, state):
+        if state == "drag" or pack.states[state].speed:
+            bubble.hide()
+        elif bubble.isVisible():
+            bubble.place_above(window.frameGeometry())
+
+    sm.state_changed.connect(follow_pet)
+    display = next((s for s in app.screens() if s.name() == save.get("screen")), app.primaryScreen())
+    window.place_on(display)
     saved_x = save.get("pet_x")
     if isinstance(saved_x, (int, float)):
-        geo = app.primaryScreen().availableGeometry()
-        clamped = max(geo.left(), min(int(saved_x), geo.right() - window.width()))
-        window.move(clamped, window.y())
+        geo = display.availableGeometry()
+        window.move(max(geo.left(), min(int(saved_x), geo.right()+1-window.width())), window.y())
     window.show()
 
-    reminders = ReminderScheduler(pack.sense_cfg, t0=time.monotonic())
+    def set_roaming(enabled):
+        window.set_roaming(enabled)
+        save.set("roaming", enabled)
 
-    def rebuild_switch_menu() -> None:
+    def present():
+        if silent["on"]:
+            toggle_silent()
+        bubble.hide()
+        panel.present()
+
+    panel = CompanionPanel(window, evolution, actions, focus)
+    actions.update(panel=present, roam=set_roaming, walk=window.take_walk, home=window.return_home,
+                   quit=app.quit)
+    sense_cfg = dict(pack.sense_cfg or {})
+    overrides = save.get("reminders", {})
+    defaults = sense_cfg.get("reminders") or {}
+    sense_cfg["reminders"] = {k: {**defaults.get(k, {}), **overrides.get(k, {})}
+                              for k in ("water", "rest")}
+    reminders = ReminderScheduler(sense_cfg, t0=time.monotonic())
+
+    def persist_reminders():
+        save.set("reminders", {k: {field: v[field] for field in ("enabled", "every_min")}
+                               for k, v in reminders.items.items()})
+        for key, act in tray_refs["reminders"].items():
+            act.setChecked(reminders.is_enabled(key))
+
+    def set_reminder(kind, enabled):
+        reminders.set_enabled(kind, enabled)
+        persist_reminders()
+
+    actions["reminder"] = set_reminder
+
+    def rebuild_switch_menu(menu_switch):
         menu_switch.clear()
         pets_dir = PROJ_ROOT / "pets"
         current = window.pack.path.name
         for p in sorted(pets_dir.iterdir()) if pets_dir.is_dir() else []:
-            if not p.is_dir():
+            if not (p / "manifest.json").is_file():
                 continue
-            act = menu_switch.addAction(p.name + ("（当前）" if p.name == current else ""))
+            caption = PACK_LABELS.get(p.name, p.name)
+            act = menu_switch.addAction(caption + ("（当前）" if p.name == current else ""))
             if p.name == current:
                 act.setEnabled(False)
             else:
@@ -466,10 +613,18 @@ def main(argv: list[str]) -> int:
     tray, tray_refs = _make_tray(app, actions, reminders, rebuild_switch_menu)
     tray_holder["tray"] = tray
 
+    def sync_focus_label():
+        tray_refs["focus"].setText("结束专注" if focus.on else f"开始专注 ({int(focus.duration//60)} 分钟)")
+
+    sync_focus_label()
+
     # ---- 设置界面（T5.3）：全部配置保存即生效 ----
     def save_ai_cfg(cfg: dict) -> None:
         save_section(PROJ_ROOT / "data" / "config.json", "ai", cfg)  # 按节合并，不清掉 ui/dnd
         ai_holder["cfg"] = cfg
+        if not cfg.get("api_key"):
+            ai_holder["provider"] = None
+            return
         try:
             ai_holder["provider"] = Provider(cfg)
             print(f"[AI] 配置已更新：{cfg['model']}", flush=True)
@@ -479,15 +634,10 @@ def main(argv: list[str]) -> int:
 
     def apply_scale(scale: float) -> None:
         pack.scale = scale
-        manifest_path = pack.path / "manifest.json"
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            manifest.setdefault("display", {})["scale"] = scale
-            manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2),
-                                     encoding="utf-8")
-        except (OSError, json.JSONDecodeError) as e:
-            print(f"⚠ 体型写入宠物包失败：{e}", flush=True)
+        save.set(size_key, scale)
         apply_stage_scale()
+
+    actions["resize_pet"] = apply_scale
 
     if getattr(sys, "frozen", False):
         autostart_cmd = f'"{sys.executable}"'
@@ -514,7 +664,10 @@ def main(argv: list[str]) -> int:
             "pack_states": sorted(pack.states),
         }
         dialog = SettingsDialog(ctx)
-        dialog.exec()
+        if dialog.exec():
+            persist_reminders()
+            save.set("focus_duration", focus.duration)
+            sync_focus_label()
         refresh_tooltip()
 
     def import_pack_dialog() -> None:
@@ -542,10 +695,14 @@ def main(argv: list[str]) -> int:
         if getattr(sys, "frozen", False):
             exe, args = sys.executable, ["--pack", str(PROJ_ROOT / "pets" / name)]
         else:
-            exe = str(PROJ_ROOT / ".venv" / "Scripts" / "pythonw.exe")
-            args = [str(PROJ_ROOT / "main.py"), "--pack", str(PROJ_ROOT / "pets" / name)]
-        QProcess.startDetached(exe, args)
-        QApplication.quit()
+            exe = sys.executable
+            args = [str(SOURCE_ROOT / "main.py"), "--pack", str(PROJ_ROOT / "pets" / name)]
+        lock.unlock()
+        if QProcess.startDetached(exe, args):
+            QApplication.quit()
+        else:
+            lock.tryLock(200)
+            bubble.show_text("没能切换宠物，稍后再试。", 5)
 
     def share_pack() -> None:  # P2-5：把当前宠物打包成 zip 分享
         from PyQt6.QtWidgets import QFileDialog
@@ -585,7 +742,10 @@ def main(argv: list[str]) -> int:
                                                 QSystemTrayIcon.MessageIcon.Warning, 5000)
             return
         latest = tag.lstrip("v")
-        if latest and latest != APP_VERSION:
+        def version(value):
+            match = re.match(r"^(\d+)\.(\d+)\.(\d+)$", value)
+            return tuple(map(int, match.groups())) if match else ()
+        if version(latest) > version(APP_VERSION):
             msg = f"缘缘有新版本 {tag}（当前 v{APP_VERSION}），去 GitHub 下载～"
             tray_holder["tray"].showMessage("发现新版本", msg,
                                             QSystemTrayIcon.MessageIcon.Information, 8000)
@@ -616,14 +776,19 @@ def main(argv: list[str]) -> int:
         tray.setToolTip(tip)
 
     refresh_tooltip()
-    print(f"[缘缘] 「{pack.name}」v{APP_VERSION} 已上桌：拖拽 / 双击互动 / 右键菜单 / Ctrl+Alt+Y 静默", flush=True)
-    QTimer.singleShot(8000, lambda: check_update(False))  # P2-4：启动 8 秒后静默查更新
+    print(f"[缘缘] 「{pack.name}」v{APP_VERSION} 已上桌：拖拽 / 双击互动 / 右键面板", flush=True)
+    if not save.get("introduced_13", False) and not args.smoke:
+        def welcome():
+            if sm.current == "idle" and not silent["on"] and not panel.isVisible() and not bubble.isVisible() and not focus.on:
+                bubble.show_text("摸摸头，双击去散步，右键调大小。", 5)
+                save.set("introduced_13", True)
+        QTimer.singleShot(2400, welcome)
 
     # 感知层（T3）
     raw_q: queue.Queue = queue.Queue()
     try:
         hooks = start_hooks(raw_q)
-        print("[感知] 键盘/鼠标/全局热键监听已启动（Ctrl+Alt+Y 静默）", flush=True)
+        print("[感知] 系统空闲计时" if sys.platform == "darwin" else "[感知] 键鼠及热键已启动", flush=True)
     except Exception as e:
         hooks = None
         print(f"⚠ 键鼠监听启动失败（{e}），提醒与静默热键不可用", flush=True)
@@ -635,7 +800,7 @@ def main(argv: list[str]) -> int:
     def sense_tick() -> None:
         now = time.monotonic()
         if hooks is not None:
-            moved = hooks["state"]["last_move"]
+            moved = hooks["last_move"]()
             if moved > aggregator.last_move_seen:
                 aggregator.last_move_seen = moved
                 aggregator.feed("move", moved)
@@ -651,12 +816,10 @@ def main(argv: list[str]) -> int:
         try:
             while True:
                 reply = chat_q.get_nowait()
-                print(f"[AI] 缘缘：{reply[:60]}", flush=True)
                 last_reply["text"] = reply
                 if chat_window.isVisible():
                     chat_window.append("pet", reply)
-                else:
-                    bubble.place_above(window.frameGeometry())
+                elif not silent["on"]:
                     bubble.show_text(reply, 15)
         except queue.Empty:
             pass
@@ -665,14 +828,13 @@ def main(argv: list[str]) -> int:
         if changed:
             aggregator.set_foreground_changed(now)
         for ev in aggregator.poll(now):
-            print(f"[感知] {ev}", flush=True)
             sm.on_sense(ev)
             if ev in ("user_return", "work_marathon"):
                 maybe_proactive(ev)
         now_dt = datetime.datetime.now()
         dnd_now = in_dnd(dnd_holder["cfg"], now_dt)  # P0-3：免打扰时段 → 提醒/日程/记事全部延后
         for kind, message in reminders.due(now):
-            if silent["on"] or fullscreen["on"] or dnd_now:
+            if silent["on"] or fullscreen["on"] or dnd_now or focus.on:
                 continue  # 延后：不 mark_fired，下个周期继续到期
             tray.showMessage("缘缘提醒", message, QSystemTrayIcon.MessageIcon.Information, 6000)
             reminders.mark_fired(kind, now)
@@ -685,28 +847,26 @@ def main(argv: list[str]) -> int:
             result = evolution.do("focus_done")
             if result and result[0]:
                 sm.force(result[0], result[1])
-            tray.showMessage("专注完成！", f"第 {count} 个番茄钟达成，缘缘很开心！", QSystemTrayIcon.MessageIcon.Information, 6000)
+            sync_focus_label()
+            if not silent["on"] and not dnd_now:
+                tray.showMessage("专注完成！", f"第 {count} 个番茄钟达成，缘缘很开心！", QSystemTrayIcon.MessageIcon.Information, 6000)
             print(f"[专注] 完成，今天第 {count} 个", flush=True)
             refresh_tooltip()
+        if silent["on"] or dnd_now or focus.on or fullscreen["on"]:
+            return
         for summary, start in calendar_watch.scan(now_dt):  # 日历（F-C）
-            if dnd_now:
-                continue
             msg = f"{summary}（{start:%H:%M} 开始）"
             tray.showMessage("日程提醒", msg, QSystemTrayIcon.MessageIcon.Information, 6000)
             bubble.place_above(window.frameGeometry())
             bubble.show_text(f"（快到日程啦：{summary}！）", 10)
             sm.force(pack.startup_state or pack.default_state, 2.5)
-            print(f"[日程] {msg}", flush=True)
         for n in due_notes(save, now_dt):  # 记事到期（F-B）
-            if dnd_now:
-                continue
             mark_reminded(save, n["id"])
             msg = f"别忘了：{n['text']}"
             tray.showMessage("缘缘提醒", msg, QSystemTrayIcon.MessageIcon.Information, 6000)
             bubble.place_above(window.frameGeometry())
             bubble.show_text(f"（{msg}！）", 10)
             sm.force(pack.startup_state or pack.default_state, 2.5)
-            print(f"[记事] {msg}", flush=True)
         for entry in schedule.tick(datetime.datetime.now()):  # X1 作息还原
             duration = float(entry["duration_s"]) if entry.get("duration_s") else None
             sm.force(str(entry["state"]), duration)
@@ -734,7 +894,14 @@ def main(argv: list[str]) -> int:
     sense_timer.start(250)
 
     def stop_everything() -> None:
+        life_timer.stop()
+        sense_timer.stop()
+        panel.timer.stop()
+        sm._decision_timer.stop()
+        tray.hide()
         try:
+            save.set("screen", window.screen().name())
+            evolution.save_stats()
             save.set("pet_x", window.x())  # P0-1：记住站位
         except Exception:
             pass
@@ -763,7 +930,7 @@ def main(argv: list[str]) -> int:
 
     if args.smoke > 0:
         def finish_smoke() -> None:
-            shot_dir = PROJ_ROOT / "docs"
+            shot_dir = PROJ_ROOT / "data" / "smoke"
             shot_dir.mkdir(exist_ok=True)
             if last_reply["text"]:  # 截图前把最后一条回复钉在气泡上，便于视觉验收
                 bubble.place_above(window.frameGeometry())
@@ -771,6 +938,8 @@ def main(argv: list[str]) -> int:
                 bubble.grab().save(str(shot_dir / f"演示截图-气泡-{pack.name}.png"))
             path = shot_dir / f"演示截图-{pack.name}.png"
             window.grab().save(str(path))
+            panel.refresh()
+            panel.grab().save(str(shot_dir / "panel.png"))
             proc = psutil.Process()
             cpu = proc.cpu_percent(interval=1.5)
             mem = proc.memory_info().rss / 1024 / 1024

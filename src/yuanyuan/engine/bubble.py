@@ -2,21 +2,25 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor
+import sys
+
+from PyQt6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QWidget
 
+from .companion import AnchoredTool, anchored_position
+
 _STYLE = """
-    background-color: #FFF8EC;
+    background-color: #FFFBF5;
     color: #3C2D28;
-    border: 2px solid #D6C3AA;
+    border: 1px solid #D6C3AA;
     border-radius: 12px;
-    padding: 8px 12px;
-    font-size: 13px;
+    padding: 6px 10px;
+    font-size: 12px;
 """
 
 
-class Bubble(QWidget):
+class Bubble(AnchoredTool):
     """对话气泡：show_text(text, seconds)；seconds=None 表示停留到下一条。"""
 
     def __init__(self):
@@ -24,34 +28,84 @@ class Bubble(QWidget):
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+            | Qt.WindowType.WindowTransparentForInput
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        if sys.platform == "darwin":
+            self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
+        self.anchor = None
         self._label = QLabel(self)
+        self._label.setTextFormat(Qt.TextFormat.PlainText)
         self._label.setWordWrap(True)
         self._label.setMaximumWidth(300)
         self._label.setStyleSheet(_STYLE)
         self._hide_timer = QTimer(self)
         self._hide_timer.setSingleShot(True)
-        self._hide_timer.timeout.connect(self.hide)
+        self._hide_timer.timeout.connect(lambda: self._fade_to(0.))
+        self._fade = QPropertyAnimation(self, b"windowOpacity", self)
+        self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._fade.finished.connect(self._fade_finished)
+
+    def _fade_to(self, target):
+        self._fade.stop()
+        if QGuiApplication.platformName() == "offscreen":
+            if target == 0.:
+                self.hide()
+            return
+        self._fade.setDuration(140 if target else 180)
+        self._fade.setStartValue(self.windowOpacity())
+        self._fade.setEndValue(target)
+        self._fade.start()
+
+    def _fade_finished(self):
+        if not self._fade.endValue():
+            self.hide()
+
+    def hideEvent(self, event):
+        self._hide_timer.stop()
+        self._fade.stop()
+        super().hideEvent(event)
 
     def show_text(self, text: str, seconds: float | None = 12.0) -> None:
+        if self.anchor and not self.anchor.isVisible():
+            return
         self._label.setText(text)
-        self.adjustSize()  # 两次让 word-wrap 的 sizeHint 稳定下来
-        self._label.adjustSize()
-        self.adjustSize()
+        self._label.ensurePolished()
+        self._label.setWordWrap(False)
+        self._label.setMinimumWidth(0)
+        self._label.setMaximumWidth(16777215)
+        natural = self._label.sizeHint()
+        if natural.width() <= 300:
+            self._label.resize(natural.width() + 4, natural.height() + 4)
+        else:
+            self._label.setWordWrap(True)
+            self._label.setFixedWidth(300)
+            self._label.resize(300, self._label.heightForWidth(300) + 8)
+        self.resize(self._label.size())
+        if self.anchor:
+            self.place_above(self.anchor.frameGeometry())
+        if not self.isVisible() and QGuiApplication.platformName() != "offscreen":
+            self.setWindowOpacity(.15)
         self.show()
         self.raise_()
+        self._fade_to(1.)
+        if self.anchor:
+            QTimer.singleShot(0, self._realign)
         if seconds:
             self._hide_timer.start(int(seconds * 1000))
         else:
             self._hide_timer.stop()
 
+    def _realign(self):
+        if self.isVisible() and self.anchor:
+            self.place_above(self.anchor.frameGeometry())
+
     def place_above(self, anchor) -> None:
         """锚在某个窗口（宠物）上方居中"""
-        x = anchor.center().x() - self.width() // 2
-        y = anchor.top() - self.height() - 10
-        self.move(max(0, x), max(0, y))
+        self.at_anchor(anchor, self._label.size())
 
 
 class ChatInput(QWidget):
@@ -100,6 +154,4 @@ class ChatInput(QWidget):
         self._edit.setFocus()
 
     def place_above(self, anchor) -> None:
-        x = anchor.center().x() - self.width() // 2
-        y = anchor.top() - self.height() - 10
-        self.move(max(0, x), max(0, y))
+        self.move(*anchored_position(anchor, self.size()))

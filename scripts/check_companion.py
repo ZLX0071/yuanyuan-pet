@@ -1,0 +1,139 @@
+"""在临时存档内贯穿应用真实接线，默认离屏，Mac 可指定 QT_QPA_PLATFORM=cocoa。"""
+import os
+from pathlib import Path
+import sys
+import tempfile
+import traceback
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
+from yuanyuan import app as yy
+
+
+def find(cls):
+    return next(w for w in QApplication.topLevelWidgets() if isinstance(w, cls))
+
+
+def check():
+    panel = find(yy.CompanionPanel)
+    pet = panel.window
+    life = panel.life
+    tray = QApplication.instance().findChild(QSystemTrayIcon)
+    menu = tray.contextMenu()
+    switch = next(a.menu() for a in menu.actions() if "切换宠物" in a.text())
+    switch.aboutToShow.emit()
+    assert len(switch.actions()) >= 6
+    if len(QApplication.screens()) > 1:
+        for screen in reversed(QApplication.screens()):
+            pet.place_on(screen)
+            pet.go_home()
+            QTest.qWait(100)
+            assert screen.availableGeometry().contains(pet.geometry())
+            panel.present()
+            QTest.qWait(100)
+            print("GEOMETRY",screen.availableGeometry(),pet.frameGeometry(),panel.geometry(),panel.screen().name(),flush=True)
+            assert screen.availableGeometry().contains(panel.geometry())
+            panel.hide()
+        print("✓ 在每块显示器上检查宠物、回窝和面板边界", len(QApplication.screens()))
+    pet.go_home()
+    assert pet.gait.enabled and pet.pack.scale == .28
+    assert abs(pet.width()-115)<=1 and abs(pet.height()-90)<=1
+    panel.present()
+    for preset,width in [(.23,95),(.36,148),(.28,115)]:
+        QTest.mouseClick(panel.size_buttons[preset],Qt.MouseButton.LeftButton)
+        assert life.save.get("scale_studio")==preset and abs(pet.width()-width)<=1
+    panel.hide()
+    assert pet.sm.current == "sleep"
+    pet.contextMenuEvent(None)
+    assert panel.isVisible()
+    assert panel.screen().availableGeometry().contains(panel.geometry())
+    QTest.keyClick(panel, Qt.Key.Key_Escape)
+    assert not panel.isVisible()
+
+    def click(key):
+        pet.contextMenuEvent(None)
+        QTest.mouseClick(panel.buttons[key], Qt.MouseButton.LeftButton)
+        QTest.qWait(45)
+
+    click("roam")
+    assert not pet.sm.roaming and life.save.get("roaming") is False
+    panel.hide()
+    click("feed")
+    assert life.intimacy == 2 and life.hunger == 100 and pet.sm.current == 'eat'
+    click("play_ball")
+    assert pet.ball.isVisible()
+    origin = pet.pos()
+    QTest.qWait(1900)
+    assert pet.pos() != origin and not pet.ball.isVisible() and pet.sm.current == 'play'
+    assert life.intimacy == 3
+    pet.actions["head_pat"]()
+    pat_start,old = pet.sm._frame_t0,life.intimacy
+    pet.actions["head_pat"]()
+    assert pet.sm.current=="pet" and pet.sm._frame_t0==pat_start and old==life.intimacy
+    click("shake")
+    assert pet.sm.current == "shake"
+    click("bath")
+    old = life.intimacy
+    click("bath")
+    assert old == life.intimacy
+    click("toggle_focus")
+    assert panel.focus.on
+    click("toggle_focus")
+    assert not panel.focus.on
+    click("toggle_silent")
+    assert not pet.isVisible() and not find(yy.Bubble).isVisible()
+    menu.actions()[0].trigger()
+    assert panel.isVisible() and pet.isVisible()
+    panel.hide()
+    click("chat")
+    chat = find(yy.ChatWindow)
+    chat.send_requested.emit("记一下 买狗粮")
+    assert life.save.get("notes")[-1]["text"] == "买狗粮"
+    chat.send_requested.emit("握手")
+    assert pet.sm.current == "shake"
+    chat.hide()
+    click("walk")
+    assert pet.sm.current == 'walk'
+    geo = pet._current_geo()
+    target = geo.right()+1-pet.width()-24
+    pet.move(target-74, pet.y())
+    click("home")
+    assert pet.sm.current == 'walk' and pet.x() < target
+    for _ in range(55):
+        QTest.qWait(40)
+        if pet.sm.current == 'sleep':
+            break
+    assert pet.x() == target
+    assert pet.sm.current == 'sleep'
+    print('✓ 菜单切换列表、右键面板、Esc、散步开关、首喂、追球、握手、洗澡冷却、专注、隐藏恢复、散步、回窝')
+
+
+if __name__ == '__main__':
+    original = QApplication.exec
+    errors = []
+
+    def exercise():
+        try:
+            check()
+        except BaseException:
+            errors.append(traceback.format_exc())
+        finally:
+            QApplication.quit()
+
+    def run(self):
+        QTimer.singleShot(200, exercise)
+        QTimer.singleShot(22000, self.quit)
+        return original()
+
+    with tempfile.TemporaryDirectory() as tmp, patch.object(yy, "PROJ_ROOT", Path(tmp)), \
+            patch.object(QApplication, "exec", run), patch.object(yy,"start_hooks",lambda q: None):
+        code = yy.main([])
+        logs = ''.join(p.read_text() for p in Path(tmp).glob('data/logs/*.log'))
+        if code or errors or 'Traceback' in logs or '✓ 菜单' not in logs:
+            sys.__stderr__.write(logs + ''.join(errors))
+            sys.exit(1)

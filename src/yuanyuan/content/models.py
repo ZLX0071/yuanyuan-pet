@@ -18,6 +18,7 @@ class FrameState:
     fps: float = 4.0
     loop: bool = True
     speed: float | None = None  # movement.speed（px/s）；None = 原地
+    timeline: tuple[tuple[int, int], ...] = ()  # (帧序号, 停留毫秒)
 
 
 @dataclass

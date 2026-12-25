@@ -5,14 +5,19 @@
 
 from __future__ import annotations
 
-import json
+import math
 import re
+import sys
 
-from PyQt6.QtCore import QTime
+from PyQt6.QtCore import QThreadPool, QTime, pyqtSignal
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFormLayout,
-                             QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-                             QSpinBox, QTableWidget, QTableWidgetItem, QTimeEdit,
-                             QVBoxLayout)
+                             QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+                             QMessageBox, QPushButton, QSpinBox, QTableWidget,
+                             QTableWidgetItem, QTabWidget, QTimeEdit, QVBoxLayout, QWidget)
+
+STATE_NAMES = {"idle": "陪坐", "walk": "散步", "sleep": "睡觉", "dozy": "打盹",
+               "excited": "撒欢", "eat": "吃饭", "hungry": "等饭", "play": "玩球",
+               "bath": "洗澡", "shake": "握手"}
 
 
 class SettingsDialog(QDialog):
@@ -21,21 +26,35 @@ class SettingsDialog(QDialog):
     save_ai_cfg(cfg)               持久化并热替换 provider
     reminders                      ReminderScheduler（直接改 items）
     get_focus_min() / set_focus_min(m)
-    get_scale() / apply_scale(s)   更新 pack.scale + manifest + 重建 pixmap
-    autostart_cmd() -> str         自启命令行
+    get_scale() / apply_scale(s)   更新体型并重建 pixmap
+    get_autostart() / set_autostart(enabled)  Windows 开机自启
     """
+
+    connection_result = pyqtSignal(bool, str)
 
     def __init__(self, ctx: dict, parent=None):
         super().__init__(parent)
         self.ctx = ctx
         self.setWindowTitle("缘缘 · 设置")
-        self.setMinimumWidth(420)
+        self.setMinimumWidth(500)
         root = QVBoxLayout(self)
+        self.tabs = QTabWidget()
+        root.addWidget(self.tabs)
+
+        def page(title: str) -> QVBoxLayout:
+            tab = QWidget()
+            self.tabs.addTab(tab, title)
+            return QVBoxLayout(tab)
+
+        daily = page("日常")
+        routine = page("作息")
+        chat = page("AI 对话")
 
         # ---- AI ----
         gb_ai = QGroupBox("AI 服务（OpenAI 兼容）")
         form_ai = QFormLayout(gb_ai)
-        ai = (self.ctx["ai_cfg"]() or {})
+        ai = self.ctx["ai_cfg"]() or {}
+        self._original_ai = ai
         self.ed_base = QLineEdit(str(ai.get("base_url", "")))
         self.ed_key = QLineEdit(str(ai.get("api_key", "")))
         self.ed_key.setEchoMode(QLineEdit.EchoMode.Password)
@@ -48,10 +67,17 @@ class SettingsDialog(QDialog):
         form_ai.addRow("API Key", self.ed_key)
         form_ai.addRow("模型", self.ed_model)
         form_ai.addRow("月度 token 额度", self.sp_budget)
-        btn_test = QPushButton("测试连接")
-        btn_test.clicked.connect(self._test_connection)
-        form_ai.addRow("", btn_test)
-        root.addWidget(gb_ai)
+        self.btn_test = QPushButton("测试连接")
+        self.btn_test.setAutoDefault(False)
+        self.btn_test.clicked.connect(self._test_connection)
+        self.connection_result.connect(self._show_connection)
+        form_ai.addRow("", self.btn_test)
+        chat.addWidget(gb_ai)
+        hint = QLabel("不填密钥也能陪玩。密钥以明文保存在本机配置文件中。开启 AI 后，"
+                      "聊天内容和相关记忆会发送至你配置的服务。")
+        hint.setWordWrap(True)
+        chat.addWidget(hint)
+        chat.addStretch()
 
         # ---- 提醒 ----
         gb_rem = QGroupBox("提醒")
@@ -70,10 +96,10 @@ class SettingsDialog(QDialog):
             row.addWidget(sp)
             form_rem.addRow(label, row)
             self.rem_widgets[kind] = (cb, sp)
-        root.addWidget(gb_rem)
+        daily.addWidget(gb_rem)
 
         # ---- 免打扰时段（P0-3）----
-        gb_dnd = QGroupBox("免打扰时段（期间提醒静默，过后补上）")
+        gb_dnd = QGroupBox("免打扰时段")
         row_dnd = QHBoxLayout(gb_dnd)
         self.cb_dnd = QCheckBox("启用")
         dnd = self.ctx["get_dnd"]()
@@ -97,20 +123,22 @@ class SettingsDialog(QDialog):
         row_dnd.addWidget(QLabel("到"))
         row_dnd.addWidget(self.te_end)
         row_dnd.addStretch(1)
-        root.addWidget(gb_dnd)
+        daily.addWidget(gb_dnd)
 
         # ---- 作息还原（X1）----
-        gb_sched = QGroupBox("作息还原（缘缘按你的节奏自主生活）")
+        gb_sched = QGroupBox("每天的安排")
         v_sched = QVBoxLayout(gb_sched)
         sched = self.ctx["get_schedule"]()
-        self.cb_sched = QCheckBox("启用作息还原")
+        self.cb_sched = QCheckBox("让缘缘跟着我的作息活动")
         self.cb_sched.setChecked(bool(sched.get("enabled", False)))
         v_sched.addWidget(self.cb_sched)
         self.table_sched = QTableWidget(0, 4)
-        self.table_sched.setHorizontalHeaderLabels(["时间 HH:MM", "动作", "说明", "持续秒(空=到互动)"])
-        self.table_sched.setMaximumHeight(170)
-        self._sched_states = self.ctx["pack_states"]
+        self.table_sched.setHorizontalHeaderLabels(["时间", "动作", "说明", "时长（秒）"])
+        self.table_sched.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table_sched.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._sched_states = [s for s in self.ctx["pack_states"] if s != "drag"]
         v_sched.addWidget(self.table_sched)
+        v_sched.addWidget(QLabel("时间示例 07:30。留空时长，动作会持续到下次互动。"))
         row_btns = QHBoxLayout()
         for text, fn in (("添加一行", self._add_sched_row), ("删除选中", self._del_sched_row),
                          ("填入示例", self._sample_sched)):
@@ -121,7 +149,7 @@ class SettingsDialog(QDialog):
         v_sched.addLayout(row_btns)
         for e in (sched.get("entries") or []):
             self._add_sched_row(e)
-        root.addWidget(gb_sched)
+        routine.addWidget(gb_sched)
 
         # ---- 专注 / 大小 ----
         gb_fd = QGroupBox("专注与体型")
@@ -137,19 +165,22 @@ class SettingsDialog(QDialog):
         self.sp_scale.setDecimals(2)
         self.sp_scale.setValue(float(self.ctx["get_scale"]()))
         form_fd.addRow("体型倍率", self.sp_scale)
-        root.addWidget(gb_fd)
+        daily.addWidget(gb_fd)
 
         # ---- 自启 ----
-        self.cb_autostart = QCheckBox("开机自动启动缘缘")
-        self.cb_autostart.setChecked(self.ctx["get_autostart"]())
-        root.addWidget(self.cb_autostart)
-
-        hint = QLabel("AI 配置保存在 data/config.json（本地文件，不上传）；记事与存档全部只存本地。")
-        hint.setWordWrap(True)
-        root.addWidget(hint)
+        if sys.platform == "win32":
+            self.cb_autostart = QCheckBox("开机自动启动缘缘")
+            self.cb_autostart.setChecked(self.ctx["get_autostart"]())
+            daily.addWidget(self.cb_autostart)
+        elif sys.platform == "darwin":
+            login = QLabel("想开机见到缘缘？在系统设置 → 通用 → 登录项与扩展中添加缘缘应用。")
+            login.setWordWrap(True)
+            daily.addWidget(login)
+        daily.addStretch()
 
         buttons = QHBoxLayout()
         btn_save = QPushButton("保存并应用")
+        btn_save.setDefault(True)
         btn_cancel = QPushButton("取消")
         btn_save.clicked.connect(self._save)
         btn_cancel.clicked.connect(self.reject)
@@ -165,13 +196,14 @@ class SettingsDialog(QDialog):
         self.table_sched.insertRow(row)
         self.table_sched.setItem(row, 0, QTableWidgetItem(str(entry.get("time", "08:00"))))
         combo = QComboBox()
-        combo.addItems(self._sched_states)
+        for name in self._sched_states:
+            combo.addItem(STATE_NAMES.get(name, name), name)
         state = str(entry.get("state", "idle"))
-        combo.setCurrentText(state if state in self._sched_states else "idle")
+        combo.setCurrentIndex(max(0, combo.findData(state if state in self._sched_states else "idle")))
         self.table_sched.setCellWidget(row, 1, combo)
         self.table_sched.setItem(row, 2, QTableWidgetItem(str(entry.get("label", ""))))
         dur = entry.get("duration_s")
-        self.table_sched.setItem(row, 3, QTableWidgetItem("" if dur in (None, "") else str(int(dur))))
+        self.table_sched.setItem(row, 3, QTableWidgetItem("" if dur in (None, "") else str(dur)))
 
     def _del_sched_row(self) -> None:
         for r in sorted({i.row() for i in self.table_sched.selectedIndexes()}, reverse=True):
@@ -192,33 +224,70 @@ class SettingsDialog(QDialog):
             t = (t_item.text().strip() if t_item else "")
             if not t:
                 continue
-            if not re.match(r"^\d{1,2}:\d{2}$", t):
+            if not re.fullmatch(r"(?:[01]?\d|2[0-3]):[0-5]\d", t):
+                self.table_sched.setCurrentCell(r, 0)
                 return None
             combo = self.table_sched.cellWidget(r, 1)
             label_item = self.table_sched.item(r, 2)
             dur_item = self.table_sched.item(r, 3)
             dur_txt = (dur_item.text().strip() if dur_item else "")
+            duration = None
+            if dur_txt:
+                try:
+                    duration = float(dur_txt)
+                except ValueError:
+                    duration = 0
+                if not math.isfinite(duration) or duration <= 0:
+                    self.table_sched.setCurrentCell(r, 3)
+                    return None
             entries.append({
                 "time": t.zfill(5),
-                "state": combo.currentText() if combo else "idle",
+                "state": combo.currentData() if combo else "idle",
                 "label": label_item.text().strip() if label_item else "",
-                "duration_s": float(dur_txt) if dur_txt else None,
+                "duration_s": duration,
             })
         return {"enabled": self.cb_sched.isChecked(), "entries": entries}
 
     def _test_connection(self) -> None:
         base, key, model = self.ed_base.text().strip(), self.ed_key.text().strip(), self.ed_model.text().strip()
-        try:
-            from yuanyuan.ai.provider import Provider
-            cfg = {"base_url": base, "api_key": key, "model": model,
-                   "max_tokens": 50, "timeout_s": 30}
-            reply, tokens = Provider(cfg).chat(
-                [{"role": "user", "content": "回复：OK"}])
-            QMessageBox.information(self, "连接成功", f"模型 {model} 回复：{reply[:40]}\n（{tokens} tokens）")
-        except Exception as e:  # noqa: BLE001 对话框内直接展示
-            QMessageBox.warning(self, "连接失败", str(e))
+        if not (base and key and model):
+            QMessageBox.warning(self, "无法测试", "请填写服务地址、API Key 和模型。")
+            return
+        self.btn_test.setEnabled(False)
+        self.btn_test.setText("正在连接…")
+
+        def check():
+            try:
+                from yuanyuan.ai.provider import Provider
+                cfg = {"base_url": base, "api_key": key, "model": model,
+                       "max_tokens": 50, "timeout_s": 15}
+                reply, tokens = Provider(cfg).chat([{"role": "user", "content": "回复：OK"}])
+                result = True, f"模型 {model} 回复：{reply[:40]}\n（{tokens} tokens）"
+            except Exception as e:
+                result = False, str(e)
+            self.connection_result.emit(*result)
+
+        QThreadPool.globalInstance().start(check)
+
+    def _show_connection(self, ok: bool, message: str) -> None:
+        self.btn_test.setEnabled(True)
+        self.btn_test.setText("测试连接")
+        if self.isVisible():
+            if ok:
+                QMessageBox.information(self, "连接成功", message)
+            else:
+                QMessageBox.warning(self, "连接失败", message)
 
     def _save(self) -> None:
+        sched = self._collect_sched()
+        if sched is None:
+            self.tabs.setCurrentIndex(1)
+            QMessageBox.warning(self, "格式错误", "时间应为 00:00 至 23:59，时长应为正数或留空。")
+            return
+        if self.ed_key.text().strip() and not self.ed_base.text().strip():
+            self.tabs.setCurrentIndex(2)
+            QMessageBox.warning(self, "缺少地址", "请填写 AI 服务地址，或清空 API Key 停用 AI。")
+            return
         # 免打扰（P0-3）
         self.ctx["save_dnd"]({
             "enabled": self.cb_dnd.isChecked(),
@@ -226,34 +295,34 @@ class SettingsDialog(QDialog):
             "end": self.te_end.time().toString("HH:mm"),
         })
         # 作息（X1）
-        sched = self._collect_sched()
-        if sched is None:
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.warning(self, "格式错误", "作息表的时间格式应为 HH:MM（如 07:30）")
-            return
         self.ctx["save_schedule"](sched)
         # AI
         ai_cfg = {
+            **self._original_ai,
             "base_url": self.ed_base.text().strip(),
             "api_key": self.ed_key.text().strip(),
             "model": self.ed_model.text().strip() or "gpt-4o-mini",
-            "max_tokens": 1000,
+            "max_tokens": self._original_ai.get("max_tokens", 1000),
             "monthly_token_budget": self.sp_budget.value(),
-            "timeout_s": 60,
+            "timeout_s": self._original_ai.get("timeout_s", 60),
         }
-        self.ctx["save_ai_cfg"](ai_cfg)
+        if ai_cfg != self._original_ai and (self._original_ai or ai_cfg["api_key"] or ai_cfg["base_url"]):
+            self.ctx["save_ai_cfg"](ai_cfg)
         # 提醒
         for kind, (cb, sp) in self.rem_widgets.items():
             item = self.ctx["reminders"].items[kind]
+            if item["enabled"] == cb.isChecked() and item["every_min"] == sp.value():
+                continue
             item["enabled"] = cb.isChecked()
             item["every_min"] = sp.value()
             item["every_s"] = sp.value() * 60
             item["next"] = self.ctx["now"]() + item["every_s"]
         # 专注
         self.ctx["set_focus_min"](self.sp_focus.value())
-        # 大小（写回宠物包 manifest，创作者即用户）
+        # 大小
         if abs(self.sp_scale.value() - self.ctx["get_scale"]()) > 1e-6:
             self.ctx["apply_scale"](self.sp_scale.value())
         # 自启
-        self.ctx["set_autostart"](self.cb_autostart.isChecked())
+        if sys.platform == "win32":
+            self.ctx["set_autostart"](self.cb_autostart.isChecked())
         self.accept()

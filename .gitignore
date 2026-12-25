@@ -6,3 +6,5 @@ dist/
 *.spec
 .DS_Store
 data/
+!packaging/mac.spec
+/pets/yuanyuan-3d/

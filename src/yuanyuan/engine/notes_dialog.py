@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QDialog, QLabel, QPushButton, QVBoxLayout, QWidget, QHBoxLayout
 
 
@@ -31,6 +32,7 @@ class NotesDialog(QDialog):
             h = QHBoxLayout(row)
             h.setContentsMargins(0, 0, 0, 0)
             text = QLabel(n["text"] + (f"　⏰ {n['due']}" if n.get("due") else ""))
+            text.setTextFormat(Qt.TextFormat.PlainText)
             text.setWordWrap(True)
             btn_done = QPushButton("完成")
             btn_del = QPushButton("删除")

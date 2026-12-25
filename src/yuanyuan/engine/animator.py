@@ -30,6 +30,7 @@ class StateMachine(QObject):
             time.monotonic() + pack.startup_duration if pack.startup_state else None
         )
         self._locked = False  # 拖拽中：只允许 drag_end
+        self.roaming = True
         self._last_auto = 0.0
         self.focus = None     # FocusTimer（M4.5 专注陪伴）：非 None 且 on 时不做自动决策
         self._decision_timer = QTimer(self)
@@ -43,6 +44,15 @@ class StateMachine(QObject):
         if len(frames) == 1 or state.fps <= 0:
             return frames[0]
         elapsed = time.monotonic() - self._frame_t0
+        if state.timeline:
+            ms = max(0, int(elapsed * 1000))
+            if state.loop:
+                ms %= sum(duration for _, duration in state.timeline)
+            for index, duration in state.timeline:
+                if ms < duration:
+                    return frames[index]
+                ms -= duration
+            return frames[state.timeline[-1][0]]
         idx = int(elapsed * state.fps)
         if state.loop:
             idx %= len(frames)
@@ -69,7 +79,7 @@ class StateMachine(QObject):
         if self.focus is not None and self.focus.on:
             return  # 专注模式不打扰
         now = time.monotonic()
-        if not self._dwell_ok(now):
+        if self._behavior_until is not None or not self._dwell_ok(now):
             return
         for b in self.pack.behaviors:
             if (b.trigger.type == "sense" and b.trigger.params.get("event") == name
@@ -92,7 +102,7 @@ class StateMachine(QObject):
             return
         if self.focus is not None and self.focus.on:
             return  # 专注模式：安静陪坐，不做自动决策（点击/拖拽等事件不受限）
-        if not self._dwell_ok(now):
+        if self._behavior_until is not None or not self._dwell_ok(now):
             return  # 最短停留期内不做自动决策
         for b in self.pack.behaviors:
             if b.trigger.type not in AUTO_TRIGGERS:
@@ -126,6 +136,8 @@ class StateMachine(QObject):
     def _can_fire(self, b: Behavior) -> bool:
         if self._locked:
             return False
+        if not self.roaming and self.pack.states[b.to_state].speed:
+            return False
         if b.to_state == self.current:
             return False
         if not self._stat_met(b.require):
@@ -146,7 +158,7 @@ class StateMachine(QObject):
 
     def force(self, state: str, duration: float | None = None) -> bool:
         """交互/系统强制切换（喂食动画、进化庆祝等）"""
-        if state not in self.pack.states:
+        if self._locked or state not in self.pack.states:
             return False
         self._transition(state)
         self._behavior_until = time.monotonic() + duration if duration else None

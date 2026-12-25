@@ -74,7 +74,15 @@ def load_pack(pack_dir: str | Path) -> PetPack:
         if len(paths) > MAX_FRAMES_PER_STATE:
             warnings.append(f"状态 '{name}' 有 {len(paths)} 帧，超过预算 {MAX_FRAMES_PER_STATE} 帧")
         speed = (st.get("movement") or {}).get("speed")
+        timeline = st.get("timeline", [])
+        if (not isinstance(timeline, list) or len(timeline) > 512 or
+                any(not isinstance(cue, list) or len(cue) != 2
+                    or type(cue[0]) is not int or not 0 <= cue[0] < len(paths)
+                    or type(cue[1]) is not int or not 1 <= cue[1] <= 60000
+                    for cue in timeline)):
+            raise PackError(f"状态 '{name}' 的 timeline 应由有效的帧序号和停留毫秒数构成")
         states[name] = FrameState(
+            timeline=tuple((i, ms) for i, ms in timeline),
             name=name, frame_paths=paths,
             fps=float(st.get("fps", 4)), loop=bool(st.get("loop", True)),
             speed=float(speed) if speed else None,
