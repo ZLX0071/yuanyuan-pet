@@ -19,7 +19,7 @@ from pathlib import Path
 
 import psutil
 from PyQt6.QtCore import QLockFile, QProcess, Qt, QTimer
-from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
+from PyQt6.QtGui import QAction, QColor, QCursor, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from yuanyuan.ai import memory as pet_memory
@@ -122,6 +122,12 @@ def _make_tray(app: QApplication, actions: dict, reminders: ReminderScheduler,
     tray = QSystemTrayIcon(icon, app)
     menu = QMenu()
     menu.addAction("打开陪伴面板").triggered.connect(lambda: actions["panel"]())
+    menu.addAction("把缘缘叫到当前屏幕").triggered.connect(lambda: actions["recall"]())
+    if sys.platform == "win32":
+        def activate(reason):
+            if reason == QSystemTrayIcon.ActivationReason.Trigger:
+                actions["panel"]()
+        tray.activated.connect(activate)
     menu.addSeparator()
     center = menu.addAction("提醒中心…")
     center.triggered.connect(lambda: actions["recent"]())
@@ -254,8 +260,20 @@ def main(argv: list[str]) -> int:
 
     lock = QLockFile(str(PROJ_ROOT / "data" / "yuanyuan.lock"))
     if not lock.tryLock(200):
-        print("缘缘已经在运行啦（看看系统托盘）")
-        return 0
+        # 仅向持锁的进程发出无内容的召回请求，其他配置和新进程不接收。
+        valid, pid, _, _ = lock.getLockInfo()
+        if valid and pid > 0 and not args.smoke:
+            try:
+                (PROJ_ROOT / "data" / f".recall-{pid}").touch(exist_ok=False)
+            except FileExistsError:
+                pass  # 合并连续双击
+            except OSError:
+                print("无法请求召回，请从系统托盘打开缘缘。")
+                return 1
+            print("已请求正在运行的缘缘回到当前屏幕。")
+            return 0
+        print("未能取得存档锁，请检查存档权限和正在运行的实例。")
+        return 1
 
     if args.pack is None:
         print("pets/ 下没有宠物包。先运行 scripts/make_demo_pack.py 生成示例包。")
@@ -548,10 +566,14 @@ def main(argv: list[str]) -> int:
 
     def toggle_silent() -> None:
         silent["on"] = not silent["on"]
-        (window.hide if silent["on"] else window.show)()
         if silent["on"]:
+            window.hide()
+            chat_window.hide()
             bubble.hide()
             panel.hide()
+        else:
+            window.restore_position()
+            window.show()
         tray_refs["silent"].setText(("叫回来" if silent["on"] else "暂时隐藏") + HOTKEY)
         refresh_tooltip()
         print(f"[静默] {'开启：宠物隐藏，提醒暂停' if silent['on'] else '关闭'}", flush=True)
@@ -625,6 +647,15 @@ def main(argv: list[str]) -> int:
         window.set_roaming(enabled)
         save.set("roaming", enabled)
 
+    def recall():
+        panel.hide()
+        bubble.hide()
+        window.restore_position(app.screenAt(QCursor.pos()) or app.primaryScreen())
+        if silent["on"]:
+            toggle_silent()
+        window.showNormal()
+        window.raise_()
+
     def present():
         if silent["on"]:
             toggle_silent()
@@ -633,7 +664,7 @@ def main(argv: list[str]) -> int:
         panel.present()
 
     panel = CompanionPanel(window, evolution, actions, focus)
-    actions.update(panel=present, roam=set_roaming, walk=window.take_walk, home=window.return_home,
+    actions.update(panel=present, recall=recall, roam=set_roaming, walk=window.take_walk, home=window.return_home,
                    quit=app.quit)
     sense_cfg = dict(pack.sense_cfg or {})
     overrides = save.get("reminders", {})
@@ -1104,7 +1135,20 @@ def main(argv: list[str]) -> int:
             except (OSError, RuntimeError):
                 pass  # 提醒中心仍保留入口。
 
+    request = PROJ_ROOT / "data" / f".recall-{os.getpid()}"
+
+    def check_recall():
+        if not request.exists():
+            return
+        try:
+            request.unlink()
+        except OSError:
+            return
+        recall()
+        print("[召回] 已响应重复启动", flush=True)
+
     calendar_timer = QTimer()
+    calendar_timer.timeout.connect(check_recall)
     calendar_timer.timeout.connect(check_calendar)
     calendar_timer.start(1000)
     sense_timer = QTimer()

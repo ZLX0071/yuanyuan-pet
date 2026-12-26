@@ -56,6 +56,39 @@ class Desktop(unittest.TestCase):
         install_pets(pack.parent, target)
         self.assertEqual(user.read_text(), "custom")
 
+    def test_screen_bounds(self):
+        from PyQt6.QtCore import QRect
+        from yuanyuan.engine.pet_window import PetWindow
+        surface = MagicMock()
+        surface.name.return_value = "left"
+        surface.availableGeometry.return_value = QRect(-1920, -200, 1920, 1040)
+        pet = Mock(spec=PetWindow)
+        pet.width.return_value = 120
+        pet.height.return_value = 100
+        pet._screen_name = "disconnected"
+        pet.geometry.return_value = QRect(500, 10, 120, 100)
+        pet.x.return_value = 500
+        pet._current_geo.side_effect = lambda: PetWindow._current_geo(pet)
+        pet._bounded_x.side_effect = lambda x, geo: PetWindow._bounded_x(pet, x, geo)
+        pet._physics = Mock()
+        pet.sm = Mock(current="idle")
+        pet.pack = Mock(states={"idle": Mock(speed=0)})
+        pet.ball = Mock()
+        with patch("yuanyuan.engine.pet_window.QGuiApplication") as gui:
+            gui.screens.return_value = [surface]
+            gui.primaryScreen.return_value = surface
+            PetWindow.restore_position(pet)
+            pet.move.assert_called_once_with(-120, 740)
+            self.assertEqual(pet._screen_name, "left")
+            pet.move.reset_mock()
+            pet.geometry.return_value = QRect(-800, 740, 120, 100)
+            PetWindow.restore_position(pet)
+            pet.move.assert_not_called()
+            PetWindow.restore_position(pet, surface)
+            x, y = pet.move.call_args.args
+            self.assertTrue(surface.availableGeometry().contains(QRect(x, y, 120, 100)))
+            self.assertLess(abs(x + 60 + 960), 2)
+
     def test_login_item(self):
         command = '"C:/中文 目录/YuanyuanPet.exe"'
         with patch.object(autostart, "sys", platform="win32"), patch.object(

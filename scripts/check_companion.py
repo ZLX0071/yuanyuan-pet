@@ -44,6 +44,16 @@ def check():
     assert "将到点" in panel.buttons["recent"].text()
     assert "检查" not in panel.buttons["recent"].toolTip()
     panel.hide()
+    chat.edit.setText("不应公开的草稿")
+    pet.actions["toggle_silent"]()
+    assert not chat.isVisible() and chat.edit.text() == "不应公开的草稿"
+    pet._screen_name = "test-removed-display"
+    pet.move(-9900, -9900)
+    menu.actions()[0].trigger()
+    assert QApplication.primaryScreen().availableGeometry().contains(pet.geometry())
+    assert not chat.isVisible()
+    panel.hide()
+    chat.edit.clear()
     chat.hide()
     switch = next(a.menu() for a in menu.actions() if "切换宠物" in a.text())
     switch.aboutToShow.emit()
@@ -118,6 +128,29 @@ def check():
     assert not life.save.get("notes")[-1]["reminded"]
     click("pause_focus")
     assert panel.focus.paused and "继续" in panel.buttons["pause_focus"].text()
+    recall = next(a for a in menu.actions() if "叫到当前屏幕" in a.text())
+    pet.actions["toggle_silent"]()
+    recall.trigger()
+    assert pet.isVisible() and not panel.isVisible() and not chat.isVisible()
+    assert panel.focus.paused and pet.screen().availableGeometry().contains(pet.geometry())
+    assert not pet.ball.isVisible()
+    pet.actions["toggle_silent"]()
+    marker = yy.PROJ_ROOT / "data" / f".recall-{os.getpid()}"
+    # 主事件循环尚未处理请求时再次启动，必须合并且不产生第二个实例。
+    for _ in range(2):
+        subprocess.run([sys.executable, str(ROOT / "main.py")], check=True, timeout=10)
+        assert marker.is_file() and marker.stat().st_size == 0
+    QTest.qWait(1300)
+    assert not marker.exists() and pet.isVisible() and panel.focus.paused
+    assert not chat.isVisible() and not panel.isVisible()
+    print("✓ 多次启动合并召回，草稿不显示，专注仍暂停")
+    if sys.platform == "win32":
+        tray.activated.emit(QSystemTrayIcon.ActivationReason.Context)
+        assert not panel.isVisible()
+        tray.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
+        assert panel.isVisible()
+    else:
+        menu.actions()[0].trigger()
     shown = panel.countdown.text()
     QTest.qWait(1150)
     assert panel.countdown.text() == shown
@@ -228,7 +261,7 @@ if __name__ == '__main__':
 
     def run(self):
         QTimer.singleShot(200, exercise)
-        QTimer.singleShot(22000, self.quit)
+        QTimer.singleShot(35000, self.quit)
         return original()
 
     with patch.object(yy, "PROJ_ROOT", Path(tmp)), \

@@ -126,6 +126,20 @@ class PetWindow(QWidget):
                   max(geo.top(), geo.bottom() + 1 - self.height() - 98))
         self._physics.drop()
 
+    def restore_position(self, screen=None):
+        """显式召回时停在指定屏幕，普通恢复只修正越界位置。"""
+        if screen is not None:
+            self._screen_name = screen.name()
+            self._home_x = None
+            self.ball.hide()
+            if self.pack.states[self.sm.current].speed:
+                self.sm.force(self.pack.default_state)
+        geo = self._current_geo()
+        if screen is not None or not geo.contains(self.geometry()):
+            self._physics.mode = "rest"
+            x = geo.center().x() - self.width() // 2 if screen is not None else self.x()
+            self.move(self._bounded_x(x, geo), max(geo.top(), geo.bottom() + 1 - self.height()))
+
     def _current_geo(self):
         # 屏幕拔出后，原 QScreen 可能已被销毁。下落时也不能误选正上方的屏幕。
         for screen in QGuiApplication.screens():

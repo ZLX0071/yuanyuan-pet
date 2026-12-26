@@ -43,6 +43,8 @@ def icon(path):
 
 
 def smoke(app, local):
+    from PyQt6.QtCore import QLockFile
+
     profile = local / "YuanyuanPet"
     data = profile / "data"
     marker = profile / "pets/yuanyuan-silk/自定义.txt"
@@ -67,6 +69,17 @@ def smoke(app, local):
                 assert conn.execute("SELECT value FROM kv WHERE key='test_restart'").fetchone() == ("1",)
         finally:
             conn.close()
+    # 模拟已运行的桌宠，检查无控制台 EXE 遇到同一存档锁时能交接召回请求。
+    lock = QLockFile(str(data / "yuanyuan.lock"))
+    assert lock.tryLock(200)
+    try:
+        run(app / "YuanyuanPet.exe", native=True, local=local)
+        marker = data / f".recall-{os.getpid()}"
+        assert marker.is_file() and marker.stat().st_size == 0
+        assert not panel.exists()
+        print("✓ EXE 重复启动向持锁实例请求召回")
+    finally:
+        lock.unlock()
 
 
 def main():
