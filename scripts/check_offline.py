@@ -129,7 +129,7 @@ class Offline(unittest.TestCase):
         for data in (b"[]", b'{"ai":1}', b"\xff"):
             self.path.write_bytes(data)
             self.assertIsNone(load_ai_config(self.path))
-        for url in ("https://example.org:abc", "https://test@example.org", None):
+        for url in ("http://example.org/v1", "https://example.org:abc", "https://test@example.org", None):
             with self.assertRaises(AIError):
                 Provider({"api_key": "dummy", "base_url": url})
 

@@ -3,7 +3,7 @@
 配置来自 data/config.json（gitignore，绝不进仓库）：
 {"ai": {"base_url": …, "api_key": …, "model": …, "max_tokens": …, "monthly_token_budget": …}}
 
-安全边界：base_url 只允许 http/https，且解析后的 IP 不得为环回/私网/链路本地/保留地址
+安全边界：base_url 只允许 HTTPS，且解析后的 IP 不得为环回/私网/链路本地/保留地址
 （企业内网需进程显式指定 HTTPS 主机，仅 RFC1918）；禁用重定向；每次请求前重新校验（缓解 DNS rebinding）。
 """
 
@@ -49,12 +49,12 @@ def _validate_url(url: str, config: dict | None = None) -> None:
         raise AIError("AI 服务地址或端口格式有误") from None
     if parsed.username is not None or parsed.query or parsed.fragment or port == 0:
         raise AIError("请填写不含凭据、查询参数和片段的 AI 服务地址")
-    if parsed.scheme not in ("http", "https"):
-        raise AIError("AI 服务地址只支持 http/https")
+    if parsed.scheme != "https":
+        raise AIError("为保护密钥，AI 服务地址必须使用 HTTPS")
     host = parsed.hostname
     if not host:
         raise AIError("AI 服务地址缺少主机名")
-    port = port or (443 if parsed.scheme == "https" else 80)
+    port = port or 443
     trusted = os.getenv("YUANYUAN_AI_TRUSTED_HOST", "")
     allow_private = (
         config is not None and config.get("environment") is True
