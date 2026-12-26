@@ -8,6 +8,8 @@ import json
 import math
 from uuid import uuid4
 
+from . import recurrence
+
 
 def valid_time(value):
     return type(value) in (int, float) and 0 < value < 253402214400 and math.isfinite(value)
@@ -31,6 +33,7 @@ class Change:
     at: float
     token: str
     undoable: bool = True
+    action: str = ""
 
     def subset(self, keys):
         def keep(data):
@@ -43,7 +46,20 @@ class Change:
                 and isinstance(self.positions, dict) and isinstance(self.before, dict)
                 and isinstance(self.after, dict) and self.before.keys() == self.after.keys()):
             return False
+        if self.action not in ("", "新增", "修改", "跳过", "停止") or (self.action and not self.later):
+            return False
         for key, value in self.before.items():
+            if key.startswith("repeat:"):
+                for pair, absent in ((value, self.action == "新增"), (self.after[key], self.action == "停止")):
+                    if not isinstance(pair, list) or len(pair) != 2 or pair[1] is not None:
+                        return False
+                    if absent and pair[0] is not None:
+                        return False
+                    if not absent and not recurrence.valid_item(pair[0]):
+                        return False
+                continue
+            if self.action:
+                return False
             if key.startswith("note:"):
                 pos = self.positions.get(key)
                 if type(pos) is not int or not 0 <= pos < 2**31:
@@ -120,10 +136,10 @@ def load_records(raw):
     return bounded(result)
 
 
-def append(records, before, after, positions, later, now):
+def append(records, before, after, positions, later, now, action=""):
     if later:
         for key in before:
             if key.startswith("note:"):
                 before[key] = timing(before[key])
                 after[key] = timing(after[key])
-    return bounded([*records, Change(before, after, positions, later, now, uuid4().hex)])
+    return bounded([*records, Change(before, after, positions, later, now, uuid4().hex, action=action)])

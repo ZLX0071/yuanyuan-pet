@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 BASE = dt.datetime(2026, 1, 1, 23, 20).timestamp()
 STEPS = {"start": 0, "pause": 5, "wake": 10, "deliver": 46, "repeat": 47, "expired": 80, "final": 81, "history": 82, "reopened": 83,
-         "reschedule": 84, "before_due": 85, "due": 87, "after_due": 88}
+         "reschedule": 84, "before_due": 85, "due": 87, "after_due": 88,
+         "series": 89, "series_due": 90, "series_undo": 91}
 
 
 def child(step):
@@ -131,6 +132,35 @@ def child(step):
                 with patch.object(ReminderDialog, "exec", inspect_plan):
                     actions["recent"]()
                 assert save.get("pomodoro_20260102") == 1
+            elif step.startswith("series"):
+                def series(dialog):
+                    if step == "series":
+                        def create():
+                            form = QApplication.activeModalWidget()
+                            form.text.setText("测试周期")
+                            form.time.setTime(dt.datetime.fromtimestamp(BASE + 90 * 60).time())
+                            form.submit.click()
+                        QTimer.singleShot(60, create)
+                        dialog.add_repeat.click()
+                        assert dialog.tabs.currentIndex() == 4
+                    elif step == "series_due":
+                        assert panel.window.badge.text() == "3"
+                        click_item(dialog, "测试周期", "跳过本次")
+                        assert panel.window.badge.text() == "2"
+                    else:
+                        assert panel.window.badge.text() == "2"
+                        assert "撤销跳过" in dialog.undo_button.text()
+                        dialog.undo_button.click()
+                        assert panel.window.badge.text() == "3"
+                        click_item(dialog, "测试周期", "完成")
+                        assert panel.window.badge.text() == "2"
+                    [row] = [r for r in dialog.previous if r[1] == "repeat"]
+                    assert row[4] and row[3] == BASE + 90 * 60 + (0 if step == "series" else 86400)
+                    return 0
+
+                from yuanyuan.engine.reminder_dialog import ReminderDialog
+                with patch.object(ReminderDialog, "exec", series):
+                    actions["recent"]()
             elif step == "repeat":
                 assert save.get("pomodoro_20260101") == 1
                 assert panel.window.badge.text() == "4"
@@ -172,7 +202,7 @@ def child(step):
                     with patch.object(QDialog, "exec", clear):
                         actions["recent"]()
                 assert save.get("pomodoro_20260101") == 1
-            assert notify.call_count == int(step in ("deliver", "expired", "due")), notify.call_args_list
+            assert notify.call_count == int(step in ("deliver", "expired", "due", "series_due")), notify.call_args_list
             complete.append(True)
         except BaseException:
             errors.append(traceback.format_exc())
@@ -180,7 +210,7 @@ def child(step):
             QApplication.quit()
 
     def run(self):
-        QTimer.singleShot(600 if step in ("deliver", "repeat", "expired", "final", "reschedule", "before_due", "due", "after_due") else 10, exercise)
+        QTimer.singleShot(10 if step in ("start", "pause", "wake", "history", "reopened") else 600, exercise)
         QTimer.singleShot(8000, self.quit)
         return original()
 

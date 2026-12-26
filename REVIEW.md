@@ -180,3 +180,29 @@ QT_QPA_PLATFORM=cocoa .venv/bin/python scripts/check_recovery.py
 codesign --verify --deep --strict "../../v8-pet/缘缘桌宠.app"
 "../../v8-pet/缘缘桌宠.app/Contents/MacOS/YuanyuanPet"
 ```
+
+## 本轮 · 重复提醒
+
+基于 1d8bd13。在提醒中心顶部点「＋ 重复提醒」新建，输入事项和起始时间，预览未来三次。新增「重复」标签管理计划。原有记事、日历、日常提醒与专注沿用原存档。
+
+- 支持每天、工作日、每周多选及每 1 至 365 天或周。工作日指周一至周五，无节假日调休表。多周周期以起始日期所在周的周一为基准，排除起始时间之前的日期。
+- 原定时间与本次时间分开存储。本次改期、跳过和完成都不改变周期。跨多期的延后合并为一次。漏过多期或之前没有处理时，同一计划只保留一条，按最近一期补回。跳过不写入完成历史。编辑重排本次和后续，停止需确认。
+- 计划和历史使用原有本机 SQLite 事务，历史最多撤销 10 次操作，含新增、修改、停止、跳过、改期与完成。下一期已触发时不覆盖新状态。计划及关联操作记录包含原文，未加密。「仅本次运行」不影响计划，清除历史不停止计划。
+
+### 验收和复现
+
+- 临时配置和测试数据，清除 AI 环境变量。18 个离线 check 脚本全部通过，排除真实模型脚本 check_ai.py。check_inbox 在 offscreen 及独立 Cocoa 下各通过 18 项，包含工作日跨周、隔周多选、闰日、空白或无星期、异常规则、跨期延后、跳过和混合批量完成、冲突、写入故障、隐私、停止及跨重启撤销。额外用固定随机种子 1023 逐日枚举核对 500 组日期及周期，下一期和已存在的最近一期均一致。
+- check_recovery 在两种 Qt 平台插件各跑 16 个独立进程，增加新建周期、到点、跳过、重启撤销与完成后下一期断言。Cocoa check_companion 通过。并行测试期间有一次键盘测试等待窗口激活超时，独立串行复跑原生 18 项连续两轮通过。输入法服务有通信警告。625 × 620 原生窗口查看列表及跨年时间，实际操作新建、跳过、撤销和停止确认。截图使用模拟数据。
+- packaging/mac.spec 构建 Apple Silicon 应用，三秒隔离启动和本地 ad hoc 严格深度验签通过。成品共用同一临时存档另启动 5 次。模拟离线 10 天，前两次均只有一条待处理。启动之间用源码进行本次改期、跳过、连续撤销两次和完成，确认后续仍按原周期且只记录一次完成。成品以 smoke 模式启动，按钮交互由源码原生窗口验证。
+- 日志在 build/check_*.py.log、build/v9-inbox-{offscreen,cocoa}.log、build/v9-recovery-mac.log、build/v9-companion-mac.log、build/mac-v9.log 和 build/v9-sign.log。未测试真实锁屏与系统休眠、切换时区、夏令时跳变、中文组合输入、Windows、远程 CI 及 Apple 公证。未使用真实存档、发送真实通知、调用付费服务、推送或部署。
+
+仓库根目录启动与复测，重启时沿用同一个临时目录。
+
+```bash
+export YUANYUAN_PROFILE="$(mktemp -d)"
+unset YUANYUAN_AI_API_KEY YUANYUAN_AI_BASE_URL YUANYUAN_AI_MODEL YUANYUAN_AI_TRUSTED_HOST
+QT_QPA_PLATFORM=cocoa .venv/bin/python scripts/check_inbox.py
+QT_QPA_PLATFORM=cocoa .venv/bin/python scripts/check_recovery.py
+codesign --verify --deep --strict "../../v9-pet/缘缘桌宠.app"
+"../../v9-pet/缘缘桌宠.app/Contents/MacOS/YuanyuanPet"
+```

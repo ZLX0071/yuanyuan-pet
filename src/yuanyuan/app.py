@@ -1009,7 +1009,11 @@ def main(argv: list[str]) -> int:
         followups = inbox.wake(wall)
         lines = []
         if followups:
-            lines.append(f"{len(followups)} 条延后的提醒已到时间")
+            repeated = sum(key.startswith("repeat:") for key in followups)
+            if repeated:
+                lines.append(f"{repeated} 条重复提醒已到时间")
+            if len(followups) > repeated:
+                lines.append(f"{len(followups) - repeated} 条延后的提醒已到时间")
         if pending_focus:
             end = datetime.datetime.fromtimestamp(pending_focus["deadline"])
             lines.append(f"专注已于 {end:%m月%d日 %H:%M} 完成" if pending_focus["count"] == 1

@@ -18,6 +18,8 @@ from PyQt6.QtWidgets import QApplication, QPushButton
 from yuanyuan.ai.notes import add_note, mark_many_reminded
 from yuanyuan.engine.reminder_dialog import PAGE_SIZE, ReminderDialog
 from yuanyuan.engine.schedule_dialog import ScheduleDialog
+from yuanyuan.engine.repeat_dialog import RepeatDialog
+from yuanyuan.sense import recurrence
 from yuanyuan.life.save import Save
 from yuanyuan.sense.calendar import CalendarWatch
 from yuanyuan.sense.inbox import ReminderInbox
@@ -244,6 +246,142 @@ class InboxTests(unittest.TestCase):
         self.assertIn("未能保存", d.hint.text())
         self.assertEqual(before, self.reload_box().rows())
         self.assertEqual(len(self.box.records), 1)
+
+    def test_repeat_rules_and_calendar_boundaries(self):
+        def stamp(value):
+            return dt.datetime.fromisoformat(value).timestamp()
+
+        for start, days, step, expected in (
+            ("2026-01-01 09:00", [], 1, "2026-01-02 09:00"),
+            ("2026-01-01 09:00", [], 3, "2026-01-04 09:00"),
+            ("2026-01-03 09:00", list(range(5)), 1, "2026-01-05 09:00"),
+            ("2026-01-01 09:00", [3], 1, "2026-01-08 09:00"),
+            ("2026-01-01 09:00", [0, 2], 2, "2026-01-12 09:00"),
+            ("2028-02-29 09:00", [], 1, "2028-02-29 09:00"),
+        ):
+            rule = dict(start=start, step=step, days=days)
+            self.assertEqual(recurrence.occurrence(rule, self.now), stamp(expected))
+            self.assertEqual(recurrence.occurrence(rule, stamp(expected), previous=True), stamp(expected))
+        rule = dict(start="2026-01-01 09:00", step=1, days=list(range(5)))
+        self.assertEqual(recurrence.occurrence(rule, stamp("2026-01-02 09:00")), stamp("2026-01-05 09:00"))
+        for invalid in (dict(rule, days=[-1]), dict(rule, step=0), dict(rule, start="bad"), {}):
+            with self.assertRaises(ValueError):
+                self.box.change_repeat("新增", self.now, text="测试", rule=invalid)
+        self.assertFalse(self.box.records)
+
+    def test_repeat_late_wake_snooze_skip_and_complete(self):
+        def stamp(value):
+            return dt.datetime.fromisoformat(value).timestamp()
+
+        rule = dict(start="2026-01-01 11:00", step=1, days=[])
+        key = self.box.change_repeat("新增", self.now, text="遛狗", rule=rule)
+        box = self.reload_box()
+        self.assertEqual(box.wake(stamp("2026-01-01 10:59")), [])
+        late = stamp("2026-01-10 11:01")
+        self.assertEqual(box.wake(late), [key])
+        self.assertEqual(box.items[key]["at"], stamp("2026-01-10 11:00"))
+        box.persist()
+        box = self.reload_box()
+        self.assertEqual(box.wake(late), [])
+        target = stamp("2026-01-12 15:30")
+        box.apply_many([key], True, late, target=target)
+        box = self.reload_box()
+        self.assertFalse(box.wake(target - 1))
+        box.change_repeat("跳过", late, key=key)
+        self.assertEqual(box.items[key]["at"], stamp("2026-01-11 11:00"))
+        self.assertFalse(box.completed())
+        box = self.reload_box()
+        self.assertEqual(box.undo(), (1, 0))
+        self.assertEqual(box.items[key]["at"], target)
+        self.assertEqual(box.wake(target), [key])
+        box.persist()
+        self.assertEqual(box.undo(), (0, 1))
+        box.apply_many([key, "note:1"], False, target)
+        self.assertEqual(box.items[key]["at"], stamp("2026-01-13 11:00"))
+        box = self.reload_box()
+        self.assertEqual(len(box.completed()), 2)
+        self.assertEqual(box.undo(), (2, 0))
+        self.assertFalse(box.items[key]["later"])
+        self.assertEqual(self.save.get("notes"), self.notes)
+        self.assertEqual(box.wake(stamp("2026-01-14 11:00")), [key])
+        self.assertEqual(box.items[key]["at"], stamp("2026-01-14 11:00"))
+
+    def test_repeat_edit_stop_and_privacy(self):
+        rule = dict(start="2026-01-01 11:00", step=1, days=[4])
+        key = self.box.change_repeat("新增", self.now, text="测试事项", rule=rule)
+        initial = self.box.items[key]
+        with patch.object(self.save, "set_many", side_effect=sqlite3.OperationalError("full")):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.box.change_repeat("停止", self.now, key=key)
+        self.assertEqual(self.box.items[key], initial)
+        self.box.change_repeat("修改", self.now, key=key, text="测试修改", rule=dict(rule, step=2))
+        self.box.change_repeat("停止", self.now, key=key)
+        box = self.reload_box()
+        self.assertNotIn(key, box.items)
+        self.assertEqual(box.undo(), (1, 0))
+        self.assertEqual(box.items[key]["text"], "测试修改")
+        self.assertEqual(self.reload_box().undo(), (1, 0))
+        box = self.reload_box()
+        self.assertEqual(box.items[key], initial)
+        self.assertEqual(box.undo(), (1, 0))
+        self.assertNotIn(key, self.reload_box().items)
+        box.clear_history(False)
+        key = box.change_repeat("新增", self.now, text="只保留计划", rule=rule)
+        self.assertFalse(self.reload_box().history)
+        self.assertIn(key, self.reload_box().items)
+        self.save.set(box.KEY, {key: dict(initial, rule={"step": -1})})
+        self.assertNotIn(key, self.reload_box().items)
+
+    def test_repeat_ui(self):
+        d = self.dialog
+        editor = RepeatDialog(d, lambda: self.now)
+        self.addCleanup(editor.close)
+        self.assertFalse(editor.submit.isEnabled())
+        editor.text.setText("准备周报")
+        editor.mode.setCurrentIndex(2)
+        for b in editor.days:
+            b.setChecked(False)
+        self.assertFalse(editor.submit.isEnabled())
+        editor.days[4].click()
+        self.assertIn("2026年01月02日", editor.preview.text())
+        self.assertTrue(editor.submit.isEnabled())
+
+        def create():
+            form = app.activeModalWidget()
+            form.text.setText("准备周报")
+            form.mode.setCurrentIndex(3)
+            form.unit.setCurrentIndex(1)
+            form.step.setValue(2)
+            for i, b in enumerate(form.days):
+                b.setChecked(i in (2, 4))
+            form.submit.click()
+        QTimer.singleShot(60, create)
+        d.add_repeat.click()
+        self.assertEqual(d.tabs.currentIndex(), 4)
+        key = d.matches[0][0]
+        original = self.box.items[key]
+        self.assertEqual(original["rule"]["days"], [2, 4])
+        self.assertEqual(original["rule"]["step"], 2)
+
+        def click(label):
+            card = d.checks[key].parentWidget()
+            next(b for b in card.findChildren(QPushButton) if b.text() == label).click()
+        click("跳过本次")
+        self.assertGreater(self.box.items[key]["at"], original["at"])
+        self.assertIn("撤销跳过", d.undo_button.text())
+        d.undo_button.click()
+        self.assertEqual(self.box.items[key], original)
+        QTimer.singleShot(60, lambda: app.activeModalWidget().submit.click())
+        click("本次改期")
+        self.assertEqual(self.box.items[key], original)
+        with patch.object(d, "confirm", return_value=False):
+            click("停止")
+        self.assertIn(key, self.box.items)
+        with patch.object(d, "confirm", return_value=True):
+            click("停止")
+        self.assertFalse(d.matches)
+        d.undo_button.click()
+        self.assertEqual(d.matches[0][0], key)
 
     def reload_box(self):
         db = Save(self.save.path)

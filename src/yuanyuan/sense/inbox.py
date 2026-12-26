@@ -5,9 +5,11 @@ import datetime as dt
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
+from uuid import uuid4
 
 from yuanyuan.ai.notes import pending_notes, reschedule
 
+from . import recurrence
 from . import reminder_history as journal
 from .reminder_history import valid_time as _valid_time
 
@@ -31,6 +33,10 @@ class ReminderInbox:
         for key, item in saved.items():
             if not isinstance(item, dict) or not _valid_time(item.get("at")):
                 continue
+            if key.startswith("repeat:"):
+                if recurrence.valid_item(item):
+                    self.items[key] = item
+                continue
             if key not in self.HABITS and not key.startswith(("calendar:", "focus:")):
                 continue
             if key in self.HABITS and not reminders.is_enabled(key):
@@ -53,10 +59,15 @@ class ReminderInbox:
             self.items["calendar:" + uid] = {"at": stamp}
 
     def wake(self, now):
-        """日常和记事由各自的调度器触发，只有专注和日历需要另行唤醒。"""
+        """唤醒日历、专注和重复事项。日常和记事由各自的调度器触发。"""
         ready = []
         for key, item in self.items.items():
-            if key not in self.HABITS and item.get("later") and item["at"] <= now:
+            if key.startswith("repeat:"):
+                updated = recurrence.due(item, now)
+                if updated:
+                    self.items[key] = updated
+                    ready.append(key)
+            elif key not in self.HABITS and item.get("later") and item["at"] <= now:
                 item["later"] = False
                 ready.append(key)
         return ready
@@ -91,7 +102,7 @@ class ReminderInbox:
             return self.calendar.title(ref) or "日历事项"
         if kind == "focus":
             return f"完成了 {item.get('count', 1)} 轮专注"
-        if kind == "note":
+        if kind in ("note", "repeat"):
             return item["text"]
         return self.HABITS[key]
 
@@ -148,6 +159,27 @@ class ReminderInbox:
         return {k: deepcopy(by_id.get(k) if k.startswith("note:") else [items.get(k), habits.get(k)])
                 for k in keys}
 
+    def change_repeat(self, action, now, *, key=None, text=None, rule=None):
+        if action == "新增":
+            key = "repeat:" + uuid4().hex
+        elif not key or not key.startswith("repeat:") or key not in self.items:
+            raise ValueError("重复事项已变化")
+        with self._edit({key}) as (items, habits, notes, changes):
+            before = self._states({key}, items, habits, notes)
+            if action in ("新增", "修改"):
+                items[key] = recurrence.planned(text, deepcopy(rule), now)
+            elif action == "跳过":
+                items[key] = recurrence.advance(items[key], now)
+            elif action == "停止":
+                del items[key]
+            else:
+                raise ValueError("无法识别的操作")
+            after = self._states({key}, items, habits, notes)
+            records = journal.append(self.records, before, after, {}, True, now, action)
+            changes[self.JOURNAL] = self._payload(records)
+        self.records = records
+        return key
+
     def respond(self, key, later, now):
         # 托盘和记事窗口也可操作尚未到点的提醒，不进入提醒中心的撤销栈。
         self.apply_many([key], later, now, remember=False)
@@ -177,6 +209,9 @@ class ReminderInbox:
                 if key.startswith("note:"):
                     if later and key in positions:
                         reschedule(notes[positions[key]], dt.datetime.fromtimestamp(deadline))
+                    continue
+                if key.startswith("repeat:") and not later:
+                    items[key] = recurrence.advance(items[key], now)
                     continue
                 if key in habits:
                     if not habits[key]["enabled"]:
@@ -267,6 +302,9 @@ class ReminderInbox:
                         insertions.append((record.positions[key], before))
                 else:
                     item, habit = before
+                    if item is None:
+                        items.pop(key, None)
+                        continue
                     if not undo:
                         item["later"] = False
                     elif habit is not None:

@@ -7,6 +7,20 @@ from PyQt6.QtWidgets import (QDateEdit, QDialog, QHBoxLayout, QLabel, QPushButto
                              QTimeEdit, QVBoxLayout)
 
 
+def style_calendar(calendar):
+    calendar.setStyleSheet("""
+        QWidget#qt_calendar_navigationbar, QToolButton {background:#e5f2eb; color:#285244;}
+        QToolButton:hover {background:#cce6d7;}
+        QAbstractItemView {background:#fffdfa; alternate-background-color:#f6ede1;
+            color:#46362e; selection-background-color:#366859; selection-color:white;}
+        QAbstractItemView:disabled {color:#94867d;}
+    """)
+    weekend = QTextCharFormat()
+    weekend.setForeground(QColor("#995331"))
+    for day in (Qt.DayOfWeek.Saturday, Qt.DayOfWeek.Sunday):
+        calendar.setWeekdayTextFormat(day, weekend)
+
+
 class ScheduleDialog(QDialog):
     def __init__(self, parent, rows, now):
         super().__init__(parent)
@@ -41,6 +55,8 @@ class ScheduleDialog(QDialog):
         else:
             subtitle = "确认后移入「已延后」，到点再提醒。"
         layout.addWidget(QLabel(subtitle))
+        if any(row[1] == "repeat" for row in rows):
+            layout.addWidget(QLabel("只改本次。跨过多个周期时，会合并为一次提醒。"))
         shortcuts = QHBoxLayout()
         self.presets = {}
         for minutes, label in ((10, "10 分钟"), (30, "30 分钟"), (60, "1 小时"), (120, "2 小时"), (0, "明天 09:00")):
@@ -57,18 +73,7 @@ class ScheduleDialog(QDialog):
         self.date.setDisplayFormat("yyyy年MM月dd日")
         self.date.setCalendarPopup(True)
         self.date.setAccessibleName("提醒日期")
-        calendar = self.date.calendarWidget()
-        calendar.setStyleSheet("""
-            QWidget#qt_calendar_navigationbar, QToolButton {background:#e5f2eb; color:#285244;}
-            QToolButton:hover {background:#cce6d7;}
-            QAbstractItemView {background:#fffdfa; alternate-background-color:#f6ede1;
-                color:#46362e; selection-background-color:#366859; selection-color:white;}
-            QAbstractItemView:disabled {color:#94867d;}
-        """)
-        weekend = QTextCharFormat()
-        weekend.setForeground(QColor("#995331"))
-        for day in (Qt.DayOfWeek.Saturday, Qt.DayOfWeek.Sunday):
-            calendar.setWeekdayTextFormat(day, weekend)
+        style_calendar(self.date.calendarWidget())
         self.time = QTimeEdit()
         self.time.setDisplayFormat("HH:mm")
         self.time.setAccessibleName("提醒时间")
