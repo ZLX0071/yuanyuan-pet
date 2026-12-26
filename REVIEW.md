@@ -387,3 +387,13 @@ unset YUANYUAN_AI_API_KEY YUANYUAN_AI_BASE_URL YUANYUAN_AI_MODEL YUANYUAN_AI_TRU
 同会话对照复核。测试使用注册表替身，覆盖路径相符、路径变化、缺项、权限拒绝、取消、重试和关闭。Qt 离屏窗口 530 × 572 检查了旧路径提示及按钮。Mac 21 组离线与 5 组 Cocoa 回归通过，Win32 专属用例只在 Windows 执行。Apple Silicon 成品重新打包、隔离启动，原件与交付副本通过严格验签。没有修改真实启动项或验证实际登录、组织策略、多屏和锁屏行为。Mac 仅本地签名，Windows 无发行商签名。
 
 [Windows 运行记录](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/51904609998) 通过 21 组离线、3 组原生 Qt 检查和两次 EXE 启动。核对日志中两次启动项交互测试与两次成品运行。[附件](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/51904609998/artifacts/17894873235) SHA-256 与下载副本一致，为 16a12134de292d4c073f047ba4a8327b42c5c428ec4c64c0d52f474712154753。
+
+## 找回桌宠与隐藏隐私 · 17b0447
+
+同会话复核。复现了暂时隐藏后聊天窗仍显示草稿的问题。旧实例已经运行时，新进程此前只记日志就退出。现在同一存档的再次启动通过持锁进程号发送空请求，已有实例在下一次检查时消费并删除，连续请求可以合并。托盘可直接召回至当前屏幕下沿，Windows 单击打开面板。普通恢复保留可用站位，隐藏及召回不更改暂停状态，也不会展开聊天。记事、设置等独立弹窗不在隐藏范围内。
+
+测试数据使用临时存档。scripts/check_desktop.py 模拟负坐标副屏、可用区和旧屏断开，scripts/check_companion.py 操作 Qt 窗口与托盘，验证草稿保留、屏幕越界、重复启动合并、专注暂停及不打开聊天。Mac 的 scripts/verify_mac.py 完成 21 组离屏及 5 组 Cocoa 测试，Win32 专属用例交由 Windows 执行。Apple Silicon 应用和副本通过严格验签与启动。再从交付副本直接运行两个进程，确认只生成一个数据库、只召回一次、未残留请求文件。
+
+未实测实体多屏插拔、混合 DPI、任务栏重启或系统锁屏。Mac 双进程测试直接运行应用内可执行文件，Finder 对已运行应用的再次打开不保证启动新进程，推荐菜单栏召回。Mac 为本地签名，未公证。Windows 无发行商签名。
+
+[Windows 原生 CI](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/51905265223) 通过 21 组离屏、3 组原生 Qt 检查。源码交互测试在 Windows 离屏窗口发送托盘激活信号并重复启动。EXE 实际启动两次核对中文存档，再用 QLockFile 模拟持锁实例，确认第三次启动生成召回请求并退出。[下载附件](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/51905265223/artifacts/17895088830) 与上传 SHA-256 一致，为 dc8f70cbfe29604f2a3869d1aa63c162c0c16f9ac89de5955ed9866e79ee8cd6。
