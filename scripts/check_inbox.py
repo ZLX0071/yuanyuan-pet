@@ -49,6 +49,15 @@ class InboxTests(unittest.TestCase):
         self.changed = Mock()
         self.dialog = self.open()
 
+    def test_polling_lifetime(self):
+        self.assertTrue(self.dialog.timer.isActive())
+        self.dialog.close()
+        self.assertFalse(self.dialog.timer.isActive())
+        self.dialog.show()
+        self.assertTrue(self.dialog.timer.isActive())
+        self.dialog.hide()
+        self.assertFalse(self.dialog.timer.isActive())
+
     def open(self):
         dialog = ReminderDialog(self.box, [], self.changed, lambda: self.now)
         self.addCleanup(dialog.close)

@@ -62,7 +62,10 @@ def _snapshot(conn, destination):
     with closing(sqlite3.connect(destination)) as target:
         _init_kv_table(target)
         with target:
-            target.executemany("INSERT INTO kv VALUES (?, ?)", conn.execute("SELECT key, value FROM kv"))
+            target.executemany("INSERT INTO kv VALUES (?, ?)", conn.execute(
+                "SELECT key, value FROM kv WHERE key NOT IN ('session_open', 'storage_checked_ns')"))
+            if not target.execute("SELECT 1 FROM kv LIMIT 1").fetchone():
+                raise InvalidArchive("没有可备份的进度")
         _check(target)
 
 
@@ -175,10 +178,13 @@ class Save:
                     raise InvalidArchive("备份为空")
                 _snapshot(conn, stage)
             old = path.with_name(path.name + ".corrupt-" + uuid.uuid4().hex)
-            with path.open("rb") as src, old.open("xb") as dest:
+            original = Path(tmp) / "original"
+            with path.open("rb") as src, original.open("xb") as dest:
                 shutil.copyfileobj(src, dest)
                 dest.flush()
                 os.fsync(dest.fileno())
+            shutil.copymode(path, original)
+            original.rename(old)
             os.replace(stage, path)
             return old
 

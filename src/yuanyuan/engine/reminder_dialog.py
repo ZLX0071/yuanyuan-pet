@@ -176,9 +176,17 @@ class ReminderDialog(QDialog):
             self.tabs.setCurrentIndex(1 if any(self.is_delayed(r) for r in self.previous) else 4)
         elif not self.previous and self.agenda:
             self.tabs.setCurrentIndex(5)
-        timer = QTimer(self)
-        timer.timeout.connect(self.refresh)
-        timer.start(1000)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh()
+        self.timer.start(1000)
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        super().hideEvent(event)
 
     def focus_search(self):
         if self.tabs.currentIndex() == 3:

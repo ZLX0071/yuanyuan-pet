@@ -90,6 +90,38 @@ os._exit(27)
             self.assertEqual(db.get("notes"), ["原内容"])
         self.assertEqual(list(backup.parent.iterdir()), [backup])
 
+    def test_startup_readonly(self):
+        from yuanyuan.engine.storage_dialog import open_save
+        with closing(Save(self.path)) as db:
+            db.set("notes", ["只读存档"])
+        original = self.path.read_bytes()
+        self.path.chmod(0o444)
+        try:
+            if os.access(self.path, os.W_OK):
+                self.skipTest("当前进程可写只读文件")
+            with self.assertRaises(sqlite3.OperationalError):
+                open_save(self.path, smoke=True)
+            self.assertEqual(self.path.read_bytes(), original)
+        finally:
+            self.path.chmod(0o600)
+        with closing(open_save(self.path, smoke=True)) as db:
+            self.assertEqual(db.get("notes"), ["只读存档"])
+
+    def test_reject_wrong_or_partial_archive(self):
+        with closing(Save(self.path)) as db:
+            db.set("notes", ["示例"])
+            backup = db.export(self.folder)
+        old = self.path.read_bytes()
+        journal = Path(str(backup) + "-journal")
+        journal.touch()
+        with self.assertRaises(ValueError):
+            Save.restore(self.path, backup)
+        journal.unlink()
+        backup.write_bytes(b"truncated" * 50)
+        with self.assertRaises(sqlite3.DatabaseError):
+            Save.restore(self.path, backup)
+        self.assertEqual(self.path.read_bytes(), old)
+
     def test_locked(self):
         with closing(Save(self.path)) as db, closing(sqlite3.connect(self.path)) as other:
             db.set("safe", 2)
