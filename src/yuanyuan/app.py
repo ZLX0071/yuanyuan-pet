@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from yuanyuan.ai import memory as pet_memory
 from yuanyuan.ai.notes import (NOTE_VIEW_RE, local_note_reply, add_note, delete_note, due_notes,
-                               extract_note, mark_reminded, pending_notes)
+                               extract_note, mark_reminded, pending_notes, snooze_note)
 from yuanyuan.ai.provider import AIError, Provider, load_ai_config
 from yuanyuan.autostart import get_autostart, set_autostart
 from yuanyuan.config import load_config, save_section
@@ -134,6 +134,8 @@ def _make_tray(app: QApplication, actions: dict, reminders: ReminderScheduler,
     menu.addSeparator()
     a_focus = QAction("开始专注 (25 分钟)", menu)
     a_focus.triggered.connect(lambda: actions["toggle_focus"]())
+    a_pause = menu.addAction("暂停专注")
+    a_pause.triggered.connect(lambda: actions["pause_focus"]())
     menu.addAction(a_focus)
     a_silent = QAction("暂时隐藏" + HOTKEY, menu)
     a_silent.triggered.connect(lambda: actions["toggle_silent"]())
@@ -147,6 +149,22 @@ def _make_tray(app: QApplication, actions: dict, reminders: ReminderScheduler,
         reminder_refs[kind] = ra
         ra.triggered.connect(lambda on, k=kind: actions["reminder"](k, on))
         menu_rem.addAction(ra)
+        respond = menu_rem.addMenu(label[:2] + " · 处理提醒")
+        respond.setEnabled(ra.isChecked())
+        ra.toggled.connect(respond.setEnabled)
+        done = respond.addAction("已喝水" if kind == "water" else "已起身")
+        later = respond.addAction("10 分钟后提醒")
+        done.triggered.connect(lambda _, k=kind: actions["respond"](k, False))
+        later.triggered.connect(lambda _, k=kind: actions["respond"](k, True))
+
+        def show_next(k=kind, submenu=respond, title=label[:2]):
+            seconds = max(0, math.ceil(reminders.items[k]["next"] - time.monotonic()))
+            when = f"下次约 {math.ceil(seconds / 60)} 分钟后" if seconds else "等待提醒"
+            submenu.setTitle(f"{title} · {when}" if reminders.is_enabled(k) else f"{title} · 已关闭")
+
+        menu_rem.aboutToShow.connect(show_next)
+    menu_rem.addSeparator()
+    menu_rem.addAction("我的记事…").triggered.connect(lambda: actions["notes"]())
     menu.addSeparator()
     a_import = QAction("导入宠物包…", menu)
     a_import.triggered.connect(lambda: actions["import_pack"]())
@@ -169,7 +187,7 @@ def _make_tray(app: QApplication, actions: dict, reminders: ReminderScheduler,
     quit_act.triggered.connect(app.quit)
     tray.setContextMenu(menu)
     tray.show()
-    return tray, {"silent": a_silent, "focus": a_focus, "menu": menu, "reminders": reminder_refs}
+    return tray, {"silent": a_silent, "focus": a_focus, "pause": a_pause, "menu": menu, "reminders": reminder_refs}
 
 
 def main(argv: list[str]) -> int:
@@ -549,19 +567,31 @@ def main(argv: list[str]) -> int:
         chat_window.edit.setFocus()
 
     def toggle_focus() -> None:
+        now = time.monotonic()
         if focus.on:
+            if not focus.remaining_s(now):
+                return  # 等待下一次轮询结算，避免到点取消
             focus.cancel()
-            sync_focus_label()
-            bubble.show_text("（专注取消啦，随时再叫我陪你）", 6)
-            print("[专注] 已取消", flush=True)
+            feedback = "提前结束，本轮未计入。"
+            panel.show_feedback(feedback)
         else:
-            mins = int(focus.start(time.monotonic()) // 60)
+            mins = int(focus.start(now) // 60)
             sm.force(pack.default_state)
+            feedback = f"接下来 {mins} 分钟我安静陪你～"
+        sync_focus_label()
+        if not silent["on"] and not panel.isVisible():
             bubble.place_above(window.frameGeometry())
-            bubble.show_text(f"接下来 {mins} 分钟我安静陪你～", 8)
-            tray_refs["focus"].setText("结束专注")
-            print(f"[专注] 开始 {mins} 分钟（期间缘缘安静陪坐）", flush=True)
+            bubble.show_text(feedback, 5)
 
+    def pause_focus() -> None:
+        now = time.monotonic()
+        if focus.paused:
+            focus.resume(now)
+        elif not focus.pause(now):
+            return
+        sync_focus_label()
+
+    actions["pause_focus"] = pause_focus
     actions["toggle_silent"] = toggle_silent
     actions["chat"] = open_chat
     actions["toggle_focus"] = toggle_focus
@@ -621,6 +651,17 @@ def main(argv: list[str]) -> int:
         reminders.set_enabled(kind, enabled, now=time.monotonic())
         persist_reminders()
 
+    def respond(kind, snooze):
+        if reminders.respond(kind, time.monotonic(), snooze=snooze):
+            delay = 10 if snooze else reminders.items[kind]["every_min"]
+            label = "喝水" if kind == "water" else "起身"
+            message = f"{delay:g} 分钟后提醒你{label}。"
+            if panel.isVisible():
+                panel.show_feedback(message)
+            elif not silent["on"] and not fullscreen["on"]:
+                bubble.show_text(message, 4)
+
+    actions["respond"] = respond
     actions["reminder"] = set_reminder
 
     def rebuild_switch_menu(menu_switch):
@@ -641,8 +682,15 @@ def main(argv: list[str]) -> int:
     tray_holder["tray"] = tray
 
     def sync_focus_label():
-        tray_refs["focus"].setText("结束专注" if focus.on else f"开始专注 ({int(focus.duration//60)} 分钟)")
+        tray_refs["pause"].setVisible(focus.on)
+        tray_refs["focus"].setText("结束本轮专注" if focus.on else f"开始专注 ({int(focus.duration//60)} 分钟)")
+        if focus.on:
+            action = "继续专注" if focus.paused else "暂停专注"
+            tray_refs["pause"].setText(f"{action} · 剩余 {focus.clock(time.monotonic())}")
+        if panel.isVisible():
+            panel.refresh()
 
+    tray_refs["menu"].aboutToShow.connect(sync_focus_label)
     sync_focus_label()
 
     # ---- 设置界面（T5.3）：全部配置保存即生效 ----
@@ -791,6 +839,7 @@ def main(argv: list[str]) -> int:
 
     def open_notes() -> None:  # P0-2：记事管理窗
         ctx = {"get_notes": lambda: pending_notes(save),
+               "on_snooze": lambda i: snooze_note(save, i, datetime.datetime.now()),
                "on_done": lambda i: delete_note(save, i),
                "on_delete": lambda i: delete_note(save, i)}
         NotesDialog(ctx).exec()
@@ -869,12 +918,14 @@ def main(argv: list[str]) -> int:
         now_dt = datetime.datetime.now()
         dnd_now = in_dnd(dnd_holder["cfg"], now_dt)  # P0-3：免打扰时段 → 提醒/日程/记事全部延后
         for kind, message in reminders.due(now):
-            if silent["on"] or fullscreen["on"] or dnd_now or focus.on:
+            if silent["on"] or fullscreen["on"] or dnd_now or focus.running:
                 continue  # 延后：不 mark_fired，下个周期继续到期
-            tray.showMessage("缘缘提醒", message, QSystemTrayIcon.MessageIcon.Information, 6000)
+            tray.showMessage("缘缘提醒 · 在托盘「提醒」中处理", message, QSystemTrayIcon.MessageIcon.Information, 6000)
             reminders.mark_fired(kind, now)
             sm.force(pack.startup_state or pack.default_state, 2.5)
             print(f"[提醒] {kind}", flush=True)
+        if focus.running and tray_refs["menu"].isVisible():
+            sync_focus_label()
         if focus.poll(now):  # 番茄钟完成（M4.5-F-D）
             count_key = f"pomodoro_{time.strftime('%Y%m%d')}"
             count = int(save.get(count_key, 0) or 0) + 1
@@ -882,12 +933,13 @@ def main(argv: list[str]) -> int:
             result = evolution.do("focus_done")
             if result and result[0]:
                 sm.force(result[0], result[1])
+            panel.show_feedback(f"今天已完成 {count} 个番茄钟！")
             sync_focus_label()
             if not silent["on"] and not dnd_now and not fullscreen["on"]:
                 tray.showMessage("专注完成！", f"第 {count} 个番茄钟达成，缘缘很开心！", QSystemTrayIcon.MessageIcon.Information, 6000)
             print(f"[专注] 完成，今天第 {count} 个", flush=True)
             refresh_tooltip()
-        if silent["on"] or dnd_now or focus.on or fullscreen["on"]:
+        if silent["on"] or dnd_now or focus.running or fullscreen["on"]:
             return
         for summary, start in calendar_watch.scan(now_dt):  # 日历（F-C）
             msg = f"{summary}（{start:%H:%M} 开始）"
@@ -896,9 +948,9 @@ def main(argv: list[str]) -> int:
             bubble.show_text(f"（快到日程啦：{summary}！）", 10)
             sm.force(pack.startup_state or pack.default_state, 2.5)
         for n in due_notes(save, now_dt):  # 记事到期（F-B）
-            mark_reminded(save, n["id"])
+            mark_reminded(save, n["id"], keep_pending=True)
             msg = f"别忘了：{n['text']}"
-            tray.showMessage("缘缘提醒", msg, QSystemTrayIcon.MessageIcon.Information, 6000)
+            tray.showMessage("记事到点 · 在记事中完成或稍后提醒", msg, QSystemTrayIcon.MessageIcon.Information, 6000)
             bubble.place_above(window.frameGeometry())
             bubble.show_text(f"（{msg}！）", 10)
             sm.force(pack.startup_state or pack.default_state, 2.5)

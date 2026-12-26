@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QScrollArea, QMessageBox, QDialog, QLabel, QPushButton, QVBoxLayout, QWidget, QHBoxLayout
 
 
@@ -18,7 +18,8 @@ class NotesDialog(QDialog):
         self.setWindowTitle("我的记事 · 缘缘帮你记着")
         self.setObjectName("sheet")
         self.setStyleSheet(STYLE)
-        self.resize(490, 410)
+        self.resize(580, 410)
+        self.setMinimumWidth(540)
         layout = QVBoxLayout(self)
         self.heading = QLabel()
         self.heading.setObjectName("heading")
@@ -31,8 +32,19 @@ class NotesDialog(QDialog):
         close.clicked.connect(self.accept)
         layout.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
         self.refresh()
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._sync)
+        self.timer.start(1000)
+
+    def _sync(self):
+        if self.isVisible() and self.ctx["get_notes"]() != self._snapshot:
+            self.refresh()
 
     def refresh(self) -> None:
+        offset = self.scroll.verticalScrollBar().value()
+        previous = self.scroll.takeWidget()
+        if previous:
+            previous.deleteLater()
         items = QWidget()
         items.setObjectName("listBody")
         items.setStyleSheet("QWidget#listBody {background:transparent}")
@@ -40,6 +52,8 @@ class NotesDialog(QDialog):
         self.root.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.scroll.setWidget(items)
         notes = self.ctx["get_notes"]()
+        self._snapshot = [n.copy() for n in notes]
+        notes = sorted(notes, key=lambda n: not n.get("awaiting_done"))
         self.heading.setText(f"我的记事  ·  {len(notes)}")
         if not notes:
             empty = QLabel("（现在没有待办的记事哦——对缘缘说\"记一下…\"就能添加）")
@@ -51,7 +65,8 @@ class NotesDialog(QDialog):
             row.setStyleSheet("QWidget#note { background:#fffdfa; border-radius:10px; }")
             h = QHBoxLayout(row)
             h.setContentsMargins(10, 10, 10, 10)
-            text = QLabel(n["text"] + (f"\n提醒  {n['due']}" if n.get("due") else ""))
+            status = "已提醒" if n.get("awaiting_done") else "提醒"
+            text = QLabel(n["text"] + (f"\n{status}  {n['due']}" if n.get("due") else ""))
             text.setTextFormat(Qt.TextFormat.PlainText)
             text.setWordWrap(True)
             btn_done = QPushButton("完成")
@@ -62,9 +77,16 @@ class NotesDialog(QDialog):
             btn_done.clicked.connect(lambda _=False, i=n["id"]: self._act("on_done", i))
             btn_del.clicked.connect(lambda _=False, i=n["id"]: self._act("on_delete", i))
             h.addWidget(text, 1)
+            text.setMinimumHeight(text.heightForWidth(180))
+            if "on_snooze" in self.ctx:
+                later = QPushButton("10 分钟后提醒")
+                later.setAutoDefault(False)
+                later.clicked.connect(lambda _=False, i=n["id"]: self._act("on_snooze", i))
+                h.addWidget(later)
             h.addWidget(btn_done)
             h.addWidget(btn_del)
             self.root.addWidget(row)
+        self.scroll.verticalScrollBar().setValue(offset)
 
     def _act(self, key: str, note_id: str) -> None:
         if key == "on_delete" and QMessageBox.question(

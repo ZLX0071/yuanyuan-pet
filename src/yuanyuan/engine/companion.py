@@ -160,14 +160,15 @@ class CompanionPanel(AnchoredTool):
         self.window, self.life, self.actions, self.focus = window, life, actions, focus
         self.hero = sprite(window.pack, 'idle')
         self.buttons = {}
+        self._feedback_until = 0.0
         self.setFixedSize(376, 434)
         self.setStyleSheet("""
             QPushButton {background:#f4eee6; color:#503e36; border:0; border-radius:10px;
                          font-size:13px; font-weight:500; padding:0 5px;}
             QPushButton:hover, QPushButton:focus {background:#ebdfcf;}
             QPushButton:pressed {background:#e2cdb7;}
-            QPushButton#toggle_focus {background:#365950; color:white;}
-            QPushButton#toggle_focus:hover {background:#467467;}
+            QPushButton#toggle_focus, QPushButton#pause_focus {background:#365950; color:white;}
+            QPushButton#toggle_focus:hover, QPushButton#pause_focus:hover {background:#467467;}
             QPushButton[link="true"] {background:transparent; font-size:12px;}
             QPushButton[link="true"]:hover, QPushButton[link="true"]:focus {background:#efe8de;}
             QPushButton#roam:checked {background:#dcece2; color:#275246;}
@@ -209,10 +210,18 @@ class CompanionPanel(AnchoredTool):
             if key not in (window.pack.life_interactions or {}) and key not in ("feed", "pet"):
                 b.hide()
         main = row()
-        for key, label in [('walk','去散步'), ('home','回窝小睡'), ('toggle_focus','专注')]:
+        for key, label in [('walk','去散步'), ('home','回窝小睡')]:
             attach(main, key, QPushButton(label), 36)
         self.buttons['walk'].setVisible('walk' in window.pack.states)
         self.buttons['home'].setVisible('sleep' in window.pack.states)
+        self.countdown = QLabel()
+        self.countdown.setAlignment(ALIGN)
+        self.countdown.setStyleSheet("font-size:20px; color:#365950; font-weight:600;")
+        main.insertWidget(0, self.countdown, 1)
+        attach(main, "pause_focus", QPushButton("暂停"), 36)
+        attach(main, "toggle_focus", QPushButton("专注"), 36)
+        self.countdown.hide()
+        self.buttons["pause_focus"].hide()
         sizes = row()
         self.size_label = QLabel("桌宠大小")
         self.size_label.setStyleSheet("color:#68564c; font-size:12px; padding-left:9px;")
@@ -248,6 +257,10 @@ class CompanionPanel(AnchoredTool):
     def run(self, key):
         if not self.buttons[key].isEnabled():
             return
+        if key in ("pause_focus", "toggle_focus"):
+            self.actions[key]()
+            self.refresh()
+            return
         if key == "roam":
             self.actions[key](self.buttons[key].isChecked())
             self.refresh()
@@ -273,14 +286,32 @@ class CompanionPanel(AnchoredTool):
         self.buttons["roam"].setChecked(enabled)
         self.buttons["roam"].setText("自由散步 ✓" if enabled else "原地陪伴")
         f = self.focus
-        remaining = max(0, f.remaining_s(time.monotonic()))
-        self.buttons["toggle_focus"].setText(
-            f"结束 {remaining//60:02}:{remaining%60:02}" if f.on else f"专注 {int(f.duration//60)} 分钟")
+        self.countdown.setVisible(f.on)
+        self.countdown.setText(f.clock(time.monotonic()))
+        self.buttons["pause_focus"].setVisible(f.on)
+        self.buttons["pause_focus"].setText("继续专注" if f.paused else "暂停")
+        self.buttons["walk"].setVisible(not f.on and "walk" in self.window.pack.states)
+        self.buttons["home"].setVisible(not f.on and "sleep" in self.window.pack.states)
+        toggle = self.buttons["toggle_focus"]
+        toggle.setText("结束本轮" if f.on else f"专注 {int(f.duration//60)} 分钟")
+        toggle.setToolTip("提前结束不计入今日番茄钟" if f.on else "开始计时，期间延后提醒")
+        if toggle.property("activeRound") != f.on:
+            toggle.setProperty("activeRound", f.on)
+            toggle.setStyleSheet("QPushButton {background:#f4eee6; color:#694637;}" if f.on else "")
+        self.update()
+
+    def show_feedback(self, message):
+        self._feedback = message
+        self._feedback_until = time.monotonic() + 6
         self.update()
 
     def status(self):
+        if self.focus.paused:
+            return "已暂停，提醒已恢复。"
         if self.focus.on:
             return "我陪你专心一会儿。"
+        if time.monotonic() < self._feedback_until:
+            return self._feedback
         if self.window.ball.isVisible():
             return "球球，等我一下！"
         phrase = {
@@ -316,8 +347,13 @@ class CompanionPanel(AnchoredTool):
 
     def changeEvent(self, e):
         if e.type() == QEvent.Type.ActivationChange and not self.isActiveWindow():
-            self.hide()
+            # 气泡退出和工具窗激活可能在同一事件循环交错。
+            QTimer.singleShot(0, self._dismiss_if_inactive)
         super().changeEvent(e)
+
+    def _dismiss_if_inactive(self):
+        if not self.isActiveWindow():
+            self.hide()
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key.Key_Escape:

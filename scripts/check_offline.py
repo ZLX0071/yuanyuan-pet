@@ -19,6 +19,24 @@ from yuanyuan.life.save import Save
 class Offline(unittest.TestCase):
     now = dt.datetime(2026, 12, 31, 23, 55, 30)
 
+    def test_snooze_and_legacy_notes(self):
+        self.save.set("notes", [
+            dict(id="old", text="已归档", reminded=True),
+            dict(id="n", text="喂狗", due=self.now.isoformat(), reminded=False, extra=42)])
+        notes.mark_reminded(self.save, "n", keep_pending=True)
+        self.assertEqual([i["id"] for i in notes.pending_notes(self.save)], ["n"])
+        self.assertFalse(notes.due_notes(self.save, self.now))
+        self.assertFalse(notes.snooze_note(self.save, "missing", self.now))
+        self.assertTrue(notes.snooze_note(self.save, "n", self.now))
+        db = Save(self.save.path)
+        self.addCleanup(db.close)
+        self.assertFalse(notes.due_notes(db, self.now + dt.timedelta(seconds=599)))
+        due = notes.due_notes(db, self.now + dt.timedelta(minutes=10))
+        self.assertEqual([n["extra"] for n in due], [42])
+        notes.delete_note(db, "n")
+        self.assertFalse(notes.pending_notes(db))
+        self.assertEqual(db.get("notes")[0]["id"], "old")
+
     def test_preserve_storage_on_failure(self):
         from yuanyuan.config import save_section
         from sqlite3 import OperationalError

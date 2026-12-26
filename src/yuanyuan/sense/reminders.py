@@ -63,6 +63,13 @@ class ReminderScheduler:
         return [(kind, it["message"]) for kind, it in self.items.items()
                 if it.get("enabled", True) and now >= it["next"]]
 
+    def respond(self, kind: str, now: float, *, snooze: bool) -> bool:
+        if not self.is_enabled(kind):
+            return False
+        item = self.items[kind]
+        item["next"] = now + (600 if snooze else item["every_s"])
+        return True
+
     def mark_fired(self, kind: str, now: float) -> None:
         if kind in self.items:
             self.items[kind]["next"] = now + self.items[kind]["every_s"]

@@ -23,6 +23,41 @@ class TimerChecks(unittest.TestCase):
         self.assertFalse(timer.poll(111))
         self.assertEqual(FocusTimer("nan").duration, 1500)
 
+    def test_pause_resume(self):
+        timer = FocusTimer(60)
+        self.assertFalse(timer.pause(0))
+        timer.start(10)
+        self.assertTrue(timer.pause(12.75))
+        self.assertFalse(timer.pause(13))
+        self.assertTrue(timer.on and timer.paused and not timer.running)
+        timer.duration = 300
+        self.assertEqual(timer.clock(500), "00:58")
+        self.assertFalse(timer.poll(500))
+        self.assertTrue(timer.resume(500))
+        self.assertFalse(timer.resume(501))
+        self.assertFalse(timer.poll(557.24))
+        self.assertFalse(timer.pause(557.25))
+        self.assertTrue(timer.poll(557.25))
+        self.assertFalse(timer.poll(558))
+        timer.start(600)
+        self.assertEqual(timer.clock(600), "05:00")
+        timer.pause(630)
+        timer.cancel()
+        self.assertFalse(timer.resume(700))
+        self.assertFalse(timer.on)
+
+    def test_habit_response(self):
+        r = ReminderScheduler(None)
+        self.assertFalse(r.respond("missing", 0, snooze=True))
+        self.assertTrue(r.respond("water", 60, snooze=True))
+        self.assertFalse(r.due(659))
+        self.assertEqual(r.due(660)[0][0], "water")
+        self.assertTrue(r.respond("water", 662, snooze=False))
+        self.assertEqual(r.items["water"]["next"], 662 + 45 * 60)
+        self.assertEqual(r.items["rest"]["next"], 3600)
+        r.set_enabled("rest", False)
+        self.assertFalse(r.respond("rest", 700, snooze=True))
+
     def test_reminders(self):
         reminders = ReminderScheduler({"reminders": {"water": {"every_min": 1}}})
         self.assertEqual(reminders.due(59), [])

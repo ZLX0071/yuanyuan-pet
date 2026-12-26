@@ -70,6 +70,7 @@ def check():
 
     def click(key):
         pet.contextMenuEvent(None)
+        QTest.qWait(40)
         QTest.mouseClick(panel.buttons[key], Qt.MouseButton.LeftButton)
         QTest.qWait(45)
 
@@ -94,9 +95,54 @@ def check():
     old = life.intimacy
     click("bath")
     assert old == life.intimacy
+    reminder_menu = next(a.menu() for a in menu.actions() if a.text() == "提醒")
+    reminder_menu.aboutToShow.emit()
+    water = next(a.menu() for a in reminder_menu.actions() if a.menu() and "喝水" in a.text())
+    water.actions()[1].trigger()
+    reminder_menu.aboutToShow.emit()
+    assert "10 分钟" in water.title()
+    water.actions()[0].trigger()
+    reminder_menu.aboutToShow.emit()
+    assert "10 分钟" not in water.title()
     click("toggle_focus")
-    assert panel.focus.on
+    assert panel.focus.on and panel.isVisible(), (panel.focus.on, panel.isVisible())
+    yy.add_note(life.save, dict(id="due", due="2025-01-01 00:00", text="离线测试", reminded=False))
+    QTest.qWait(380)
+    assert not life.save.get("notes")[-1]["reminded"]
+    click("pause_focus")
+    assert panel.focus.paused and "继续" in panel.buttons["pause_focus"].text()
+    shown = panel.countdown.text()
+    QTest.qWait(1150)
+    assert panel.countdown.text() == shown
+    assert life.save.get("notes")[-1]["awaiting_done"]
+    pause = next(a for a in menu.actions() if "继续专注" in a.text())
+    pause.trigger()
+    assert panel.focus.running and "暂停" in pause.text()
+
+    def exercise_notes(dialog):
+        dialog.show()
+        QTest.qWait(50)
+        def button(label):
+            return next(b for b in dialog.scroll.widget().findChildren(QPushButton) if b.text() == label)
+        button("10 分钟后提醒").click()
+        assert not life.save.get("notes")[-1]["reminded"]
+        assert life.save.get("notes")[-1]["due"] != "2025-01-01 00:00"
+        button("完成").click()
+        assert len(yy.pending_notes(life.save)) == 1
+        dialog.close()
+
+    with patch.object(yy.NotesDialog, "exec", exercise_notes):
+        pet.actions["notes"]()
     click("toggle_focus")
+    assert not panel.focus.on
+    assert "未计入" in panel.status()
+    panel.focus.duration = 0.4
+    click("toggle_focus")
+    count_key = yy.time.strftime("pomodoro_%Y%m%d")
+    QTest.qWait(1050)
+    assert life.save.get(count_key) == 1 and "已完成 1" in panel.status()
+    assert not pause.isVisible() and panel.countdown.isHidden()
+    print("✓ 托盘处理提醒、专注延后、面板暂停、托盘恢复、记事延后与完成、到点结算")
     assert not panel.focus.on
     click("toggle_silent")
     assert not pet.isVisible() and not find(yy.Bubble).isVisible()
@@ -170,6 +216,8 @@ if __name__ == '__main__':
 
     with tempfile.TemporaryDirectory() as tmp, patch.object(yy, "PROJ_ROOT", Path(tmp)), \
             patch("urllib.request.OpenerDirector.open", side_effect=AssertionError("禁止网络")), \
+            patch.object(QSystemTrayIcon, "showMessage"), \
+            patch.object(yy.ForegroundPoller, "is_fullscreen", return_value=False), \
             patch.object(QApplication, "exec", run), patch.object(yy,"start_hooks",lambda q: None):
         code = yy.main([])
         logs = ''.join(p.read_text() for p in Path(tmp).glob('data/logs/*.log'))

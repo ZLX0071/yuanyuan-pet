@@ -106,13 +106,13 @@ def add_note(save, note: dict) -> None:
 
 
 def pending_notes(save) -> list[dict]:
-    return [n for n in (save.get("notes", []) or []) if not n.get("reminded")]
+    return [n for n in (save.get("notes", []) or []) if not n.get("reminded") or n.get("awaiting_done")]
 
 
 def due_notes(save, now: datetime.datetime) -> list[dict]:
     out = []
     for n in pending_notes(save):
-        if not n.get("due"):
+        if n.get("reminded") or not n.get("due"):
             continue
         try:
             due = datetime.datetime.fromisoformat(str(n["due"]).replace("Z", "+00:00"))
@@ -127,12 +127,27 @@ def due_notes(save, now: datetime.datetime) -> list[dict]:
     return out
 
 
-def mark_reminded(save, note_id: str) -> None:
+def mark_reminded(save, note_id: str, *, keep_pending: bool = False) -> None:
     notes = save.get("notes", []) or []
     for n in notes:
         if n.get("id") == note_id:
             n["reminded"] = True
+            # 老版本已提醒的条目仍归档。仅交互式提醒保留至用户处理。
+            n["awaiting_done"] = keep_pending
     save.set("notes", notes)
+
+
+def snooze_note(save, note_id: str, now: datetime.datetime) -> bool:
+    """从点击时刻重新安排十分钟后的提醒，保留原 ID 和扩展字段。"""
+    notes = save.get("notes", []) or []
+    for note in notes:
+        if note.get("id") == note_id:
+            due = now + datetime.timedelta(minutes=10)
+            note.update(due=due.isoformat(" ", timespec="seconds"), reminded=False)
+            note.pop("awaiting_done", None)
+            save.set("notes", notes)
+            return True
+    return False
 
 
 def delete_note(save, note_id: str) -> None:
