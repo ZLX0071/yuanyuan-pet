@@ -8,8 +8,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from yuanyuan.life.save import Save
 from yuanyuan.sense.calendar import CalendarWatch, _expand_rrule
 from yuanyuan.sense.focus import FocusTimer
+from yuanyuan.sense.inbox import ReminderInbox
 from yuanyuan.sense.reminders import ReminderScheduler, in_dnd
 
 
@@ -22,6 +24,105 @@ class TimerChecks(unittest.TestCase):
         self.assertTrue(timer.poll(110))
         self.assertFalse(timer.poll(111))
         self.assertEqual(FocusTimer("nan").duration, 1500)
+
+    def test_inbox_persistence(self):
+        now = datetime(2026, 1, 1, 12).timestamp()
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            save = Save(folder / "pet.db")
+            try:
+                reminders = ReminderScheduler(None, now)
+                watch = CalendarWatch(folder)
+                save.set("reminder_inbox", {"rest": {"at": -30}, "water": {"at": "bad"}})
+                box = ReminderInbox(save, reminders, watch)
+                self.assertEqual(box.rows(), [])
+                box.record({"deadline": now, "count": 1}, [("water", "喝水")], [])
+                box.respond("water", True, now)
+                box.respond("water", True, now + 5)
+                self.assertEqual(reminders.items["water"]["next"], now + 1200)
+                key = f"focus:{now}"
+                box.respond(key, True, now)
+                box = ReminderInbox(save, reminders, watch)
+                self.assertEqual(len(box.rows()), 2)
+                self.assertFalse(box.wake(now + 599))
+                self.assertEqual(box.wake(now + 600), [key])
+                self.assertFalse(box.wake(now + 610))
+                box.respond(key, False, now + 620)
+                reminders.set_enabled("water", False)
+                box.persist()
+                self.assertFalse(ReminderInbox(save, reminders, watch).rows())
+            finally:
+                save.close()
+
+    def test_private_calendar_inbox(self):
+        start = datetime(2026, 1, 1, 12)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            path = folder / "meet.ics"
+            path.write_text("BEGIN:VEVENT\nSUMMARY:私人日程\nDTSTART:20260101T120000\nEND:VEVENT", encoding="utf8")
+            save = Save(folder / "pet.db")
+            try:
+                watch = CalendarWatch(folder)
+                watch.scan(start)
+                box = ReminderInbox(save, ReminderScheduler(None), watch)
+                box.record(None, [], watch.batch)
+                box.persist()
+                self.assertEqual(box.rows()[0][2], "私人日程")
+                self.assertNotIn("私人日程", str(save.get(box.KEY)))
+                path.unlink()
+                watch.refresh(start.timestamp() + 360)
+                self.assertEqual(box.rows()[0][2], "日历事项")
+            finally:
+                save.close()
+
+    def test_recovery_boundaries(self):
+        now = datetime(2026, 1, 1, 12).timestamp()
+        timer = FocusTimer()
+        for broken in (None, [], {"remaining": "0"}, {"deadline": True},
+                       {"deadline": float("nan")}, {"deadline": now + 1e10}):
+            timer.restore(broken, now)
+            self.assertFalse(timer.on)
+        reminders = ReminderScheduler(None, now)
+        reminders.restore({"water": {"next_at": float("inf")}, "rest": []}, now)
+        self.assertEqual(reminders.items["water"]["next"], now + 2700)
+        reminders.set_enabled("water", False)
+        reminders.restore({"water": {"next_at": now - 8}}, now)
+        self.assertIsNone(reminders.snapshot()["water"]["next_at"])
+
+    def test_durable_completion(self):
+        from unittest.mock import patch
+        import sqlite3
+        now = datetime(2026, 1, 1, 12).timestamp()
+        with tempfile.TemporaryDirectory() as tmp:
+            save = Save(Path(tmp) / "pet.db")
+            try:
+                timer = FocusTimer(30)
+                timer.start(now)
+                save.set("focus_session", timer.snapshot())
+                with patch.object(save, "set_many", side_effect=sqlite3.OperationalError), \
+                        self.assertRaises(sqlite3.OperationalError):
+                    timer.finish_due(save, now + 31)
+                self.assertTrue(timer.running)
+                self.assertEqual(save.get("focus_session"), timer.snapshot())
+                timer.finish_due(save, now + 32)
+                self.assertIsNone(timer.finish_due(save, now + 33))
+                timer.start(now + 34)
+                timer.finish_due(save, now + 64)
+                self.assertEqual(save.get("pomodoro_20260101"), 2)
+                self.assertEqual(save.get("focus_notice")["count"], 2)
+                self.assertFalse(save.get("focus_session"))
+            finally:
+                save.close()
+
+    def test_missed_calendar_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "test.ics").write_text(
+                "BEGIN:VEVENT\nSUMMARY:会议\nDTSTART:20261001T090000\nEND:VEVENT",
+                encoding="utf-8")
+            start = datetime(2026, 10, 1, 9)
+            self.assertEqual(CalendarWatch(folder).scan(start + timedelta(minutes=30)), [("会议", start)])
+            self.assertEqual(CalendarWatch(folder).scan(start + timedelta(minutes=30, seconds=1)), [])
 
     def test_pause_resume(self):
         timer = FocusTimer(60)

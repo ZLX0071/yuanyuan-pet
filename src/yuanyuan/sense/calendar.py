@@ -1,4 +1,4 @@
-"""只读 ICS 日历接入（M4.5-F-C + P2-2）：data/*.ics，开始前 15 分钟提醒一次。
+"""只读 ICS 日历接入（M4.5-F-C + P2-2）：data/*.ics，开始前 15 分钟提醒一次，错过后最多补发 30 分钟内的事件。
 
 支持浮动本地时间与 Z(UTC)；全天事件不提醒；RRULE 支持 FREQ=DAILY/WEEKLY
 （可含 COUNT、UNTIL、INTERVAL 与 BYDAY，BYDAY 仅在 WEEKLY 下生效），每次 occurrence 只报一次。
@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 from pathlib import Path
 
 _WEEKDAYS = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
@@ -115,24 +116,47 @@ def _parse_dt(value: str) -> datetime.datetime | None:
 
 
 class CalendarWatch:
-    def __init__(self, data_dir: Path, lead_min: float = 15.0, rescan_s: float = 300.0):
+    def __init__(self, data_dir: Path, lead_min: float = 15.0, rescan_s: float = 300.0, *, save=None):
         self.data_dir = Path(data_dir)
         self.lead_s = lead_min * 60
         self.rescan_s = rescan_s
         self._events: list[dict] = []
-        self._seen: set[str] = set()
+        self._save = save
+        self._seen = save.get("calendar_seen", {}) if save is not None else {}
+        if not isinstance(self._seen, dict):
+            self._seen = {}
+        self._grace = datetime.timedelta(minutes=30)
         self._last_scan = -1e18
+        self.batch = []
+        self._titles = {}
 
-    def scan(self, now: datetime.datetime) -> list[tuple[str, datetime.datetime]]:
-        """返回新进入提醒窗口的事件 (summary, start)；每个事件只报一次。"""
-        if now.timestamp() - self._last_scan >= self.rescan_s:
-            self._last_scan = now.timestamp()
+    @staticmethod
+    def _ref(event):
+        identity = event.get("uid") or f"{event.get('summary') or '日程'}|{event.get('dtstart', '')}"
+        return hashlib.sha256(str(identity).encode()).hexdigest()
+
+    def title(self, ref):
+        return self._titles.get(ref.split(":")[0])
+
+    def refresh(self, stamp: float):
+        """读取日历标题时不消费尚未推送的事件。"""
+        if stamp - self._last_scan >= self.rescan_s or stamp < self._last_scan:
+            self._seen = {k: t for k, t in self._seen.items()
+                          if type(t) in (float, int) and t >= stamp - self._grace.total_seconds()}
+            self._last_scan = stamp
             self._events = []
             for f in self.data_dir.glob("*.ics"):
                 try:
                     self._events += parse_ics(f.read_text(encoding="utf-8", errors="ignore"))
                 except OSError:
                     pass
+            self._titles = {self._ref(e): e.get("summary") for e in self._events}
+
+    def scan(self, now: datetime.datetime) -> list[tuple[str, datetime.datetime]]:
+        """返回新进入提醒窗口的事件 (summary, start)；每个事件只报一次。"""
+        self.batch = []
+        earliest = now - self._grace
+        self.refresh(now.timestamp())
         out: list[tuple[str, datetime.datetime]] = []
         for ev in self._events:
             summary = ev.get("summary") or "日程"
@@ -141,14 +165,20 @@ class CalendarWatch:
             if start is None:
                 continue
             # P2-2：重复事件展开未来 occurrence，每个只报一次
-            occurrences = _expand_rrule(str(ev.get("rrule", "")), start, now) \
+            occurrences = _expand_rrule(str(ev.get("rrule", "")), start, earliest) \
                 if ev.get("rrule") else [start]
             for occ in occurrences:
-                uid = f"{base_uid}|{occ.isoformat()}"
+                # 去重键不在本地存档中复制日程正文。
+                uid = hashlib.sha256(f"{base_uid}|{occ.isoformat()}".encode()).hexdigest()
                 if uid in self._seen:
                     continue
                 delta = (occ - now).total_seconds()
-                if 0 <= delta <= self.lead_s:
-                    self._seen.add(uid)
+                if earliest <= occ and delta <= self.lead_s:
+                    self._seen[uid] = occ.timestamp()
+                    self.batch.append((self._ref(ev) + ":" + uid, occ.timestamp()))
                     out.append((summary, occ))
-        return out
+        return sorted(out, key=lambda pair: pair[1])
+
+    def delivered(self):
+        if self._save is not None:
+            self._save.set("calendar_seen", self._seen)

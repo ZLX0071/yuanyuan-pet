@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import datetime
 import math
+import time
 
 
 class FocusTimer:
@@ -14,6 +16,53 @@ class FocusTimer:
         self.duration = seconds if 0 < seconds <= (2**31 - 1) * 60 else 1500.0
         self.end: float | None = None
         self._left: float | None = None
+
+    @staticmethod
+    def now() -> float:
+        # Unix 时间包含退出和系统休眠，不能把进程单调时钟写进存档。
+        return time.time()
+
+    def snapshot(self) -> dict:
+        if self.paused:
+            return {"remaining": self._left}
+        if self.running:
+            return {"deadline": self.end}
+        return {}
+
+    def restore(self, state, now: float) -> None:
+        self.cancel()
+        if not isinstance(state, dict):
+            return
+        left, end = state.get("remaining"), state.get("deadline")
+        if type(left) in (int, float) and 0 < left <= 86400:
+            self._left = left
+        elif type(end) in (int, float) and 0 < end <= now + 86400:
+            self.end = end
+
+    @staticmethod
+    def pending_notice(save, now: float) -> dict:
+        notice = save.get("focus_notice")
+        if isinstance(notice, dict):
+            end, count = notice.get("deadline"), notice.get("count")
+            if (type(end) in (int, float) and 0 < end <= now + 86400
+                    and type(count) is int and 0 < count < 1_000_000):
+                return notice
+        return {}
+
+    def finish_due(self, save, now: float) -> str | None:
+        """按原截止日记账。通知单独留存，允许静默结束后再送达。"""
+        if self.end is None or now < self.end:
+            return None
+        finished = datetime.datetime.fromtimestamp(self.end)
+        key = f"pomodoro_{finished:%Y%m%d}"
+        old = save.get(key, 0)
+        count = old + 1 if type(old) is int and old >= 0 else 1
+        day = "今天" if finished.date() == datetime.datetime.fromtimestamp(now).date() else f"{finished:%m月%d日}"
+        message = f"{day}已完成 {count} 个番茄钟！"
+        notice = {"deadline": self.end, "count": self.pending_notice(save, now).get("count", 0) + 1}
+        save.set_many({key: count, "focus_session": {}, "focus_notice": notice})
+        self.cancel()
+        return message
 
     @property
     def on(self) -> bool:

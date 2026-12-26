@@ -21,7 +21,7 @@ jobs:
         shell: pwsh
         run: |
           $checks = @("check_loader", "check_import", "check_save", "check_sense", "check_m45", "check_schedule", "check_p0", "check_p1",
-                     "check_timers", "check_offline", "check_panel", "check_platform", "check_upgrade14", "check_gait", "check_motion")
+                     "check_timers", "check_inbox", "check_recovery", "check_offline", "check_panel", "check_platform", "check_upgrade14", "check_gait", "check_motion")
           $failed = 0
           foreach ($c in $checks) {
             python "scripts/$c.py"

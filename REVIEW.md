@@ -64,3 +64,94 @@ env -u YUANYUAN_AI_API_KEY YUANYUAN_PROFILE="$(mktemp -d)" "../../v3-pet/缘缘�
 ```
 
 本轮未验证 Windows、系统通知实际送达、长时休眠、输入法组合输入和公证。Cocoa 测试出现 IMK 通信警告，交互断言通过。未使用真实用户目录或付费模型，未推送或部署。
+
+## 第四轮 · 退出恢复与唤醒补发
+
+基于 b9d3d2f。本节取代第三轮关于退出丢失轮次、喝水与久坐间隔重置的描述。保留现有版本号、宠物存档和时长设置，旧存档缺少截止时间时从正常间隔开始，不推测已丢失的轮次。
+
+- 使用绝对截止时间，启动、暂停、继续、提前结束即保存。暂停只保存剩余秒数。跨夜按原截止日记账，SQLite 事务一起更新每日计数、清除会话、登记待发通知。运行中退出和休眠均消耗时间，手动改系统时间会影响截止判断。
+- 保存喝水和久坐下一次到期时间，包括十分钟延后。恢复后不循环追发旧周期。专注、静默、免打扰和全屏结束后合并提示。定时记事保留待办，ICS 对开始后 30 分钟内的事件补发，持久化去重标识和时间，不保存日程正文。托盘「提醒 → 最近提醒」只在内存保留最近 10 条。
+- 17/17 套离线脚本通过，计时专项 10 例。check_recovery.py 分别在 offscreen、macOS Cocoa 连续启动 7 个进程，共用临时存档，验证运行中重启、暂停重启、模拟休眠跨夜、全屏到点、解除后合并、重复启动去重、离线过期与历史回看。check_companion.py 在两种平台插件下均通过。复测命令如下。
+
+```bash
+.venv/bin/python scripts/check_timers.py
+.venv/bin/python scripts/check_recovery.py
+QT_QPA_PLATFORM=cocoa .venv/bin/python scripts/check_recovery.py
+env -u YUANYUAN_AI_API_KEY YUANYUAN_PROFILE="$(mktemp -d)" "../../v4-pet/缘缘桌宠.app/Contents/MacOS/YuanyuanPet" --smoke 3
+codesign --verify --deep --strict "../../v4-pet/缘缘桌宠.app"
+```
+
+Apple Silicon 成品在 work/v4-pet，使用 packaging/mac.spec 重新构建，严格验签和 3 秒启动截图通过。另用临时 SQLite 和离屏插件将成品启动 4 次，验证 701.2 秒暂停值保留、免打扰期间过期记一次、解除后清除待发标记并顺延喝水时间、再次启动不重复。日志在 build/check_*.py.log、build/recovery-mac.log、build/companion-mac.log、build/mac-v4.log、build/v4-sign.log 和 build/v4-verify.*/data/logs。
+
+未让实体设备真实休眠。通过跳变系统时间的测试替身模拟睡眠间隔。通知测试检查应用请求和持久化结果，未验证操作系统在锁屏、权限限制或系统专注模式下实际展示横幅。Windows、长时间实机运行和公证待验证。未使用真实用户配置、联网服务或付费模型。
+
+## 第五轮 · Mac 提醒中心与漏提醒处理
+
+基于 93f4879，保留原应用版本、包标识、已有记事和计时存档。无需新系统权限。采用所有提醒先存为待处理、再请求横幅的方式，不依赖锁屏、系统专注或通知阅读回执。Mac 横幅只显示数量，不另弹含正文的桌宠气泡。用户主动点击「测试通知」才会发测试横幅。
+
+- 点击桌宠数字角标、陪伴面板「提醒」或菜单栏「提醒中心」可进入。待处理和已延后跨重启保留，最近 10 条通知摘要只放在内存里。喝水、久坐同类合并，完成后重置周期，关闭开关时移除。记事完成与原记事列表同步。确认日历或专注不删除事件、不撤销奖励。延后每次增加 10 分钟。
+- 新增的待处理存档只记录日常类型、时间、计数、日历摘要标识和延后状态。记事沿用原本地数据。日历标题取自本机 ICS，源文件失效时显示「日历事项」。保留启动或唤醒时日历补发窗口 30 分钟的限制。旧版本仅存在内存的通知摘要无法找回。
+- 17/17 套离线脚本通过，check_timers 12 例。check_recovery 在离屏和 Cocoa 下各完成 7 次启动，模拟通知请求无反馈与 PermissionError、全屏跨夜、重启恢复，验证无私人正文、数字角标入口、四类待处理项、关闭后保留、延后重启、完成和清空角标。检查日历标题不重复存入待处理数据，移除源文件后可继续确认。check_companion 在 Cocoa 与离屏均通过。复测用下列命令。
+
+```bash
+.venv/bin/python scripts/check_timers.py
+.venv/bin/python scripts/check_recovery.py
+QT_QPA_PLATFORM=cocoa .venv/bin/python scripts/check_recovery.py
+env -u YUANYUAN_AI_API_KEY YUANYUAN_PROFILE="$(mktemp -d)" "../../v5-pet/缘缘桌宠.app/Contents/MacOS/YuanyuanPet" --smoke 3
+codesign --verify --deep --strict "../../v5-pet/缘缘桌宠.app"
+```
+
+使用 packaging/mac.spec 生成 Apple Silicon 应用到主目录 work/v5-pet，严格本地验签、独立目录 3 秒启动截图通过。另以仅有测试数据的离屏存档连续启动成品 2 次，检查 3 条待处理项、桌宠角标和面板数量，番茄钟只结算一次。证据见 build/v5-recovery-mac.log、build/v5-companion-mac.log、build/mac-v5.log、build/v5-sign.log、build/v5-pet.png、build/v5-panel.png 和 build/check_*.py.log。
+
+未实际锁定设备、切换用户系统专注模式或更改系统通知权限。模拟了这些情况下横幅未被看到、请求失败的结果，未核实 macOS 通知中心实际投递。Cocoa 窗口预览出现 IMK 通信警告，未人工验收中文输入法。Windows 和公证未测试。未使用真实用户数据、付费服务，未推送发布。
+
+## 第六轮 · 提醒中心筛选、批量处理与撤销
+
+基于 c90d8f9，保留原存档结构、版本号及包标识。本地 Apple Silicon 产物在 work/v6-pet/缘缘桌宠.app。
+
+- 在「待处理」和「已延后」中按五类筛选，支持多词搜索内容、日期和时间。每页 30 项，区分勾选本页和全选当前结果，筛选、切换标签及翻页清空选择。刷新时新到的提醒不会被自动勾选。
+- 选中项批量完成或延后 10 分钟，记事、提醒和计时调整在一个 SQLite 事务中提交，写入成功后更新界面和角标。一次处理同批到期的记事，避免逐项重写全表。
+- 右上角撤销按钮或列表中的 ⌘Z 支持最近 10 次提醒中心操作，单条和批量均可。按原位置恢复记事和原时间，保留其他新增项，遇到已变更的目标会跳过并提示。历史仅在进程内，退出应用后清空，托盘快捷操作和独立记事窗的修改不入栈。
+
+### 隔离验证
+
+18/18 套离线脚本通过，未执行真实联网的 check_ai.py。新 check_inbox.py 在 offscreen 和 Cocoa 均通过 5 项。覆盖 75 条积压记事、分类搜索、翻页、跨页全选、新到达条目不误选、多类型延后和撤销、关窗重开、写入失败重试、两项状态冲突、快捷键及历史上限。check_recovery 在两个平台插件中分别完成 7 个进程恢复场景，加入了清空 4 项再撤销、核对角标和记事的断言。check_companion 原生和离屏通过。
+
+```bash
+.venv/bin/python scripts/check_inbox.py
+QT_QPA_PLATFORM=cocoa .venv/bin/python scripts/check_inbox.py
+QT_QPA_PLATFORM=cocoa .venv/bin/python scripts/check_recovery.py
+codesign --verify --deep --strict "../../v6-pet/缘缘桌宠.app"
+env -u YUANYUAN_AI_API_KEY YUANYUAN_PROFILE="$(mktemp -d)" "../../v6-pet/缘缘桌宠.app/Contents/MacOS/YuanyuanPet" --smoke 3
+```
+
+用 packaging/mac.spec 重新构建，严格本地验签及隔离启动截图通过。成品另用临时存档连续启动两次，75 条记事、喝水和专注共 77 项保持一致，番茄钟只结算一次。日志见 build/check_*.py.log、build/iboxmac.log、build/v6-recovery-mac.log、build/v6-companion-mac.log、build/mac-v6.log、build/v6-sign.log。界面截图使用模拟数据。
+
+未测试 Windows、远端 CI、公证及中文输入法组合输入。Cocoa 测试出现 IMK 通信警告，窗口交互断言通过。没有更改真实用户配置、发送真实通知或请求付费模型，未推送或部署。
+
+## 本轮 · 完成历史与跨重启撤销
+
+基于 8bcc363。提醒中心新增「已完成」和「历史与隐私」。默认按宠物在原 SQLite 存档保留最近 30 批完成和 10 次可撤销的完成或延后。旧版存档无需转换，无法补回旧版已经移除且未留存的条目。已进入提醒中心的记事在「我的记事」点完成也会记录，直接删除不会生成完成记录。
+
+- 支持按完成时间、类别和关键字查找，单条和跨页恢复、确认清除。恢复直接回到待处理，撤销回到操作前。跳过冲突、重复及停用条目，不重复计入专注。批次局部恢复后其余条目仍可撤销。
+- 操作记录和提醒同事务提交。延后仅保留状态、标识和摘要，完成记事为支持恢复保留原文与原有字段。日程标题读取本地来源。存档未加密，启用 SQLite secure_delete，无法保证清除系统备份或磁盘快照。
+- 清除所选同时清除关联撤销和本次运行全部通知摘要，需确认。清空全部或切换「仅本次运行」不改变待处理及已延后。仅本次运行仍有内存撤销，退出后清空。开启本地保存会包含本次记录。
+
+### 本轮验证与启动
+
+仅测试数据，清除 AI 环境变量并隔离配置。18 个离线 check 脚本通过，排除真实模型脚本 check_ai.py。check_inbox 在 offscreen 和 Cocoa 各通过 10 项，覆盖 79 项混合批处理、筛选、部分恢复、撤销保留上限、同 ID 冲突、异常记录、取消清除、写入失败和隐私切换。check_recovery 在两种平台插件各通过 9 个独立进程，含完成后重启撤销、恢复、再次重启复核角标和专注次数。Cocoa check_companion 通过。界面预览为 Cocoa 测试数据实拍。
+
+用 packaging/mac.spec 构建 arm64 应用，ad hoc 严格深度验签与 3 秒隔离启动通过。另以同一临时存档启动成品 4 次，前两次保持 77 项且专注只结算一次。用源码在启动间完成两条、延后一条，第三次启动后读取历史并撤销延后、恢复一条、清除另一条，第四次确认剩 76 项且历史为空。成品启动采用 smoke，提醒按钮交互由源码 Cocoa 窗口实测。日志见 build/check_*.py.log、build/v7-inbox-mac.log、build/v7-recovery-mac.log、build/v7-companion-mac.log、build/mac-v7.log 和 build/v7-sign.log。
+
+在仓库根目录执行，复测重启时沿用同一个临时目录。
+
+```bash
+export YUANYUAN_PROFILE="$(mktemp -d)"
+unset YUANYUAN_AI_API_KEY YUANYUAN_AI_BASE_URL YUANYUAN_AI_MODEL YUANYUAN_AI_TRUSTED_HOST
+QT_QPA_PLATFORM=cocoa .venv/bin/python scripts/check_inbox.py
+QT_QPA_PLATFORM=cocoa .venv/bin/python scripts/check_recovery.py
+codesign --verify --deep --strict "../../v7-pet/缘缘桌宠.app"
+"../../v7-pet/缘缘桌宠.app/Contents/MacOS/YuanyuanPet"
+```
+
+未验证真实锁屏和系统专注通知、中文输入法组合输入、Windows、远程 CI 和 Apple 公证。Cocoa 出现输入法通信警告，交互断言通过。未使用真实用户存档或真实通知，未调用付费模型，未推送、部署。

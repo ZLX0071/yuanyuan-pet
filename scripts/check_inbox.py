@@ -1,0 +1,281 @@
+"""提醒中心筛选、跨页批量操作、撤销和写入故障。只用临时 SQLite。"""
+import datetime as dt
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from PyQt6.QtCore import QTimer
+from PyQt6.QtGui import QKeySequence
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QPushButton
+from yuanyuan.ai.notes import add_note, mark_many_reminded
+from yuanyuan.engine.reminder_dialog import PAGE_SIZE, ReminderDialog
+from yuanyuan.life.save import Save
+from yuanyuan.sense.calendar import CalendarWatch
+from yuanyuan.sense.inbox import ReminderInbox
+from yuanyuan.sense.reminders import ReminderScheduler
+
+app = QApplication([])
+
+
+class InboxTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.save = Save(self.folder / "test.db")
+        self.addCleanup(self.save.close)
+        self.now = dt.datetime(2026, 1, 1, 10, 0).timestamp()
+        self.notes = [dict(id=str(i), text=f"项目 Review {i}", due="2026-01-01 09:10",
+                           reminded=True, awaiting_done=True, extra=i) for i in range(75)]
+        self.notes += [dict(id="future", text="尚未到期", due="2099-01-01 00:00", reminded=False)]
+        self.save.set("notes", self.notes)
+        self.r = ReminderScheduler(None, self.now)
+        self.watch = CalendarWatch(self.folder)
+        self.box = ReminderInbox(self.save, self.r, self.watch)
+        self.box.record({"deadline": self.now, "count": 1}, [("water", "")], [("test", self.now)])
+        self.box.respond("rest", True, self.now)
+        self.changed = Mock()
+        self.dialog = self.open()
+
+    def open(self):
+        dialog = ReminderDialog(self.box, [], self.changed, lambda: self.now)
+        self.addCleanup(dialog.close)
+        dialog.show()
+        QTest.qWait(30)
+        return dialog
+
+    def test_filter_scope_and_pages(self):
+        d = self.dialog
+        self.assertEqual(len(d.matches), 78)
+        d.select_page.click()
+        self.assertEqual(len(d.selected), PAGE_SIZE)
+        d.forward.click()
+        self.assertFalse(d.selected)
+        d.category.setCurrentIndex(d.category.findData("note"))
+        self.assertEqual(len(d.matches), 75)
+        d.select_all.click()
+        self.assertEqual(len(d.selected), 75)
+        d.search.setText("review 09:10 项目")
+        self.assertFalse(d.selected)
+        d.select_all.click()
+        add_note(self.save, dict(id="new", text="项目 review 新", due="2026-01-01 09:10",
+                                 reminded=True, awaiting_done=True))
+        d.refresh()
+        self.assertEqual(len(d.selected), 75)
+        self.assertNotIn("note:new", d.selected)
+        d.done.click()
+        self.assertEqual([n["id"] for n in self.save.get("notes")], ["future", "new"])
+        self.assertEqual(len(self.box.items), 4)
+        d.close()
+        reopened = self.open()
+        reopened.undo_button.click()
+        self.assertEqual(self.save.get("notes")[:-1], self.notes)
+        self.assertEqual(self.save.get("notes")[-1]["id"], "new")
+        self.assertEqual(self.changed.call_count, 2)
+        self.assertEqual(len(reopened.matches), 79)
+
+    def test_single_and_bulk_snooze(self):
+        d = self.dialog
+        d.search.setText("Review 74")
+        card = d.checks["note:74"].parentWidget()
+        next(b for b in card.findChildren(QPushButton) if b.text() == "完成").click()
+        self.assertFalse(d.matches)
+        d.undo_button.click()
+        self.assertEqual(self.save.get("notes"), self.notes)
+        d.reset_filters()
+        d.select_all.click()
+        d.delay.click()
+        self.assertEqual(sum(r[4] for r in self.box.rows()), 79)
+        d.tabs.setCurrentIndex(1)
+        self.assertFalse(d.selected)
+        self.assertEqual(self.r.items["water"]["next"], self.now + 600)
+        d.undo_button.click()
+        self.assertEqual(d.tabs.currentIndex(), 0)
+        self.assertEqual(self.r.items["water"]["next"], self.now + 2700)
+        self.assertEqual(self.save.get("notes"), self.notes)
+        self.assertEqual(sum(r[4] for r in self.box.rows()), 1)
+        d.search.setText("不会命中")
+        self.assertFalse(d.done.isEnabled())
+        d.tabs.setCurrentIndex(3)
+        self.assertFalse(d.toolbar.isVisible())
+
+    def test_write_failure_and_undo_conflict(self):
+        d = self.dialog
+        d.select_all.click()
+        initial = self.box.rows()
+        with patch.object(self.save, "set_many", side_effect=sqlite3.OperationalError("test")):
+            d.done.click()
+        self.assertEqual(self.box.rows(), initial)
+        self.assertFalse(self.box.history)
+        self.assertTrue(d.selected)
+        d.delay.click()
+        mark_many_reminded(self.save, {"1"}, keep_pending=True)
+        self.box.respond("water", False, self.now + 5)
+        with patch.object(self.save, "set_many", side_effect=sqlite3.OperationalError("test")):
+            d.undo_button.click()
+        self.assertTrue(self.box.history)
+        d.undo_button.click()
+        self.assertIn("2 条已变化", d.hint.text())
+        self.assertFalse(self.box.history)
+        self.assertNotIn("water", self.box.items)
+        self.assertEqual(self.save.get("notes")[1]["due"], "2026-01-01 10:10:00")
+
+    def test_keyboard_and_reopen(self):
+        d = self.dialog
+        d.activateWindow()
+        d.tabs.setCurrentIndex(3)
+        QTest.qWait(100)
+        QTest.keySequence(d, QKeySequence(QKeySequence.StandardKey.Find))
+        self.assertEqual(d.tabs.currentIndex(), 0)
+        self.assertTrue(d.search.hasFocus())
+        d.checks["note:0"].click()
+        d.done.click()
+        self.assertEqual(len(self.box.history), 1)
+        d.undo_button.setFocus()
+        QTest.keySequence(d, QKeySequence(QKeySequence.StandardKey.Undo))
+        self.assertFalse(self.box.history)
+        self.assertEqual(self.save.get("notes"), self.notes)
+
+    def test_restart_and_history_limit(self):
+        for i in range(11):
+            self.box.apply_many([f"note:{i}"], False, self.now)
+        self.assertEqual(len(self.box.history), 10)
+        self.box.undo()
+        db = Save(self.save.path)
+        self.addCleanup(db.close)
+        restored = ReminderInbox(db, self.r, self.watch)
+        self.assertEqual(restored.rows(), self.box.rows())
+        self.assertEqual(len(restored.history), 9)
+        self.assertEqual(db.get("notes"), self.notes[10:])
+
+    def reload_box(self):
+        db = Save(self.save.path)
+        self.addCleanup(db.close)
+        scheduler = ReminderScheduler(None, self.now)
+        scheduler.restore(db.get("reminders"), self.now)
+        return ReminderInbox(db, scheduler, self.watch)
+
+    def test_restart_mixed_and_partial_restore(self):
+        keys = {"note:2", "note:7", "water", "calendar:test", f"focus:{self.now}"}
+        self.box.apply_many(keys, True, self.now)
+        self.assertNotIn("项目 Review", str(self.save.get(self.box.JOURNAL)))
+        box = self.reload_box()
+        self.assertEqual(box.undo(), (5, 0))
+        self.assertEqual(self.notes, self.save.get("notes"))
+        box.apply_many(keys, False, self.now)
+        box = self.reload_box()
+        self.assertEqual(len(box.completed()), 5)
+        selected = {r[0] for r in box.completed() if r[1] == "note"}
+        self.assertEqual(box.reopen(selected), (2, 0))
+        self.assertEqual(box.reopen(selected), (0, 0))
+        self.assertEqual(self.reload_box().undo(), (3, 0))
+        self.assertEqual(self.notes, self.save.get("notes"))
+        self.assertFalse(self.reload_box().completed())
+
+    def test_archive_purge_and_failure(self):
+        d = self.dialog
+        d.recent.append("项目 Review 74")
+        d.select_all.click()
+        d.delay.click()
+        d.tabs.setCurrentIndex(1)
+        d.select_all.click()
+        d.done.click()
+        d.tabs.setCurrentIndex(2)
+        self.assertEqual(len(d.matches), 79)
+        d.search.setText("Review 74 10:00")
+        d.select_page.click()
+        self.assertEqual(len(d.selected), 1)
+        with patch.object(d, "confirm", return_value=False):
+            d.delay.click()
+        self.assertEqual(len(self.box.completed()), 79)
+        with patch.object(self.save, "set_many", side_effect=sqlite3.OperationalError("full")), \
+                patch.object(d, "confirm", return_value=True):
+            d.delay.click()
+            d.done.click()
+        self.assertTrue(d.selected)
+        self.assertEqual(len(self.box.completed()), 79)
+        self.assertTrue(d.recent)
+        with patch.object(d, "confirm", return_value=True):
+            d.delay.click()
+        self.assertFalse(d.log.toPlainText())
+        self.assertNotIn("note:74", str(self.save.get(self.box.JOURNAL)))
+        box = self.reload_box()
+        self.assertEqual(box.undo(), (78, 0))
+        self.assertEqual(box.undo(), (77, 0))
+        self.assertNotIn("项目 Review 74", str(self.save.get("notes")))
+
+    def test_privacy_dialog(self):
+        d = self.dialog
+        d.checks["note:1"].click()
+        d.done.click()
+        for label, expected in (("返回", True), ("仅本次运行", False), ("开启本地保存", True)):
+            def choose():
+                box = app.activeModalWidget()
+                if box and hasattr(box, "buttons"):
+                    for button in box.buttons():
+                        if button.text() == label:
+                            button.click()
+                            return
+                    box.reject()
+
+            QTimer.singleShot(80, choose)
+            with patch.object(d, "confirm", return_value=True):
+                d.manage()
+            self.assertEqual(self.reload_box().keep_history, expected)
+        self.assertFalse(self.box.history)
+
+    def test_private_and_clear(self):
+        self.box.apply_many({"note:0"}, False, self.now)
+        self.box.apply_many({"note:1"}, True, self.now)
+        rows = self.box.rows()
+        with patch.object(self.save, "set_many", side_effect=sqlite3.OperationalError("busy")):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.box.clear_history(False)
+        self.assertTrue(self.box.keep_history)
+        self.assertEqual(len(self.box.history), 2)
+        self.box.clear_history(False)
+        self.assertFalse(self.box.history)
+        self.assertEqual(rows, self.reload_box().rows())
+        box = self.reload_box()
+        self.assertFalse(box.keep_history)
+        box.apply_many({"note:2"}, False, self.now)
+        self.assertTrue(box.completed())
+        self.assertFalse(self.reload_box().records)
+        box.enable_history()
+        self.assertEqual(len(self.reload_box().completed()), 1)
+        box.clear_history(True)
+        self.assertFalse(self.reload_box().records)
+        self.assertTrue(self.reload_box().keep_history)
+
+    def test_habit_conflict_and_retention(self):
+        self.box.apply_many({"water", "note:2"}, False, self.now)
+        self.box.record(None, [("water", "")], [])
+        self.box.persist()
+        add_note(self.save, dict(id="2", text="新内容", due="2026-01-01 10:00", reminded=False))
+        box = self.reload_box()
+        self.assertEqual(box.undo(), (0, 2))
+        self.assertEqual(box.reopen({r[0] for r in box.completed()}), (0, 2))
+        self.assertEqual(len(box.completed()), 2)
+        for i in range(3, 35):
+            box.apply_many({f"note:{i}"}, False, self.now + i)
+        box = self.reload_box()
+        self.assertEqual(len(box.history), 10)
+        self.assertEqual(len(box.completed()), 30)
+        self.assertEqual(box.completed()[0][2], "项目 Review 34")
+        self.assertEqual(box.reopen({box.completed()[-1][0]}), (1, 0))
+        raw = self.save.get(box.JOURNAL)
+        raw["records"] += [None, {}, dict(raw["records"][0], before=None)]
+        self.save.set(box.JOURNAL, raw)
+        self.assertEqual(len(self.reload_box().completed()), 29)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -54,7 +54,7 @@ def main():
         assert [s for s, b in panel.size_buttons.items() if b.isChecked()] == [size]
     pet.sm.current = "sleep"
     assert "呼噜" in panel.status()
-    focus.start(time.monotonic())
+    focus.start(focus.now())
     assert "专心" in panel.status()
     focus.cancel()
     pet.sm.current = "idle"

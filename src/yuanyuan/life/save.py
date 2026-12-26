@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import uuid
 import sqlite3
@@ -12,6 +13,7 @@ from pathlib import Path
 
 def _init_kv_table(conn: sqlite3.Connection) -> None:
     # 固定建表语句（无任何外部输入参与拼接）；数据读写全部走参数化查询
+    conn.execute("PRAGMA secure_delete=ON")
     conn.execute("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT)")
     conn.commit()
 
@@ -22,7 +24,7 @@ class Save:
     def __init__(self, db_path: str | Path):
         self.path = Path(db_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._conn = self._open()
 
     def _open(self) -> sqlite3.Connection:
@@ -65,14 +67,30 @@ class Save:
         except (json.JSONDecodeError, TypeError):
             return default
 
-    def set(self, key: str, value) -> None:
+    @contextmanager
+    def edit_list(self, key: str):
+        """锁住整个读改写过程，并把相关键合并到同一事务。读失败时禁止覆盖。"""
         with self._lock:
-            self._conn.execute(
+            row = self._conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+            items = json.loads(row[0]) if row else []
+            if not isinstance(items, list):
+                raise ValueError("存档列表格式异常")
+            changes = {key: items}
+            yield changes
+            self.set_many(changes)
+
+    def set(self, key: str, value) -> None:
+        self.set_many({key: value})
+
+    def set_many(self, values: dict) -> None:
+        """同一事务提交有关联的状态，避免崩溃后重复结算。"""
+        rows = [(key, json.dumps(value, ensure_ascii=False)) for key, value in values.items()]
+        with self._lock, self._conn:
+            self._conn.executemany(
                 "INSERT INTO kv(key, value) VALUES(?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (key, json.dumps(value, ensure_ascii=False)),
+                rows,
             )
-            self._conn.commit()
 
     def close(self) -> None:
         with self._lock:

@@ -243,8 +243,9 @@ class CompanionPanel(AnchoredTool):
         self.buttons["roam"].setCheckable(True)
         self.buttons["roam"].setVisible('walk' in window.pack.states)
         footer = row()
-        for key, label in [('toggle_silent','暂时隐藏'), ('quit','退出桌宠')]:
+        for key, label in [('toggle_silent','暂时隐藏'), ('recent','提醒中心'), ('quit','退出桌宠')]:
             attach(footer, key, QPushButton(label), 25, True)
+        self.buttons["recent"].hide()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
 
@@ -287,7 +288,7 @@ class CompanionPanel(AnchoredTool):
         self.buttons["roam"].setText("自由散步 ✓" if enabled else "原地陪伴")
         f = self.focus
         self.countdown.setVisible(f.on)
-        self.countdown.setText(f.clock(time.monotonic()))
+        self.countdown.setText(f.clock(f.now()))
         self.buttons["pause_focus"].setVisible(f.on)
         self.buttons["pause_focus"].setText("继续专注" if f.paused else "暂停")
         self.buttons["walk"].setVisible(not f.on and "walk" in self.window.pack.states)
@@ -309,7 +310,7 @@ class CompanionPanel(AnchoredTool):
         if self.focus.paused:
             return "已暂停，提醒已恢复。"
         if self.focus.on:
-            return "我陪你专心一会儿。"
+            return f"我陪你专心到 {time.strftime('%H:%M', time.localtime(self.focus.end))}。"
         if time.monotonic() < self._feedback_until:
             return self._feedback
         if self.window.ball.isVisible():

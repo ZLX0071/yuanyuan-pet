@@ -49,6 +49,19 @@ class ReminderScheduler:
             item["next"] = t0 + item["every_s"]
             self.items[kind] = item
 
+    def restore(self, saved, now: float) -> None:
+        for kind, item in self.items.items():
+            prior = saved.get(kind) if isinstance(saved, dict) else None
+            deadline = prior.get("next_at") if isinstance(prior, dict) else None
+            if (self.is_enabled(kind) and type(deadline) in (int, float)
+                    and 0 < deadline <= now + max(600, item["every_s"])):
+                item["next"] = deadline
+
+    def snapshot(self) -> dict:
+        return {kind: {"enabled": item["enabled"], "every_min": item["every_min"],
+                       "next_at": item["next"] if item["enabled"] else None}
+                for kind, item in self.items.items()}
+
     def set_enabled(self, kind: str, enabled: bool, now: float | None = None) -> None:
         if kind in self.items:
             if enabled and not self.is_enabled(kind) and now is not None:

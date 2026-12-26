@@ -8,7 +8,7 @@ import time
 
 from PyQt6.QtCore import QPoint, QPointF, Qt, QTimer
 from PyQt6.QtGui import QPen, QAction, QColor, QGuiApplication, QPainter, QPainterPath
-from PyQt6.QtWidgets import QMenu, QWidget
+from PyQt6.QtWidgets import QMenu, QPushButton, QWidget
 
 from ..content.models import PetPack
 from .animator import StateMachine
@@ -53,6 +53,14 @@ class PetWindow(QWidget):
         self.resize(math.ceil(max(sz.width() for sz in sizes)),
                     math.ceil(max(sz.height() for sz in sizes)))
 
+        self.badge = QPushButton(self)
+        self.badge.setFixedSize(24, 24)
+        self.badge.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.badge.setStyleSheet("QPushButton {background:#a64029;color:white;font-size:12px;"
+                                 "font-weight:600;border:2px solid #fff8ea;border-radius:12px;}"
+                                 "QPushButton:hover {background:#79301f;}")
+        self.badge.hide()
+        self.badge.clicked.connect(lambda: self.actions["recent"]())
         self.ball = FetchBall()
         self.gait = Gait(sm)
         self.setMouseTracking(self.gait.enabled)
@@ -64,6 +72,17 @@ class PetWindow(QWidget):
         self._anim_timer = QTimer(self)
         self._anim_timer.timeout.connect(self._tick)
         self.sm.state_changed.connect(self._on_state_changed)
+
+    def set_pending(self, count):
+        self.badge.setText(str(count) if count < 100 else "99+")
+        self.badge.setAccessibleName(f"打开提醒中心，{count} 条待处理")
+        self.badge.setToolTip(self.badge.accessibleName())
+        self.badge.setVisible(count > 0)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "badge"):
+            self.badge.move(max(0, self.width() - 25), 1)
 
     def _on_state_changed(self, _old, _new) -> None:
         self.ball.hide()

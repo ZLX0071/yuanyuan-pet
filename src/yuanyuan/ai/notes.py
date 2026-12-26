@@ -100,9 +100,8 @@ def local_note_reply(save, text: str, now: datetime.datetime | None = None) -> s
 # ---- 存储（Save KV；全部本地）----
 
 def add_note(save, note: dict) -> None:
-    notes = save.get("notes", []) or []
-    notes.append(note)
-    save.set("notes", notes)
+    with save.edit_list("notes") as changes:
+        changes["notes"].append(note)
 
 
 def pending_notes(save) -> list[dict]:
@@ -128,29 +127,35 @@ def due_notes(save, now: datetime.datetime) -> list[dict]:
 
 
 def mark_reminded(save, note_id: str, *, keep_pending: bool = False) -> None:
-    notes = save.get("notes", []) or []
-    for n in notes:
-        if n.get("id") == note_id:
-            n["reminded"] = True
-            # 老版本已提醒的条目仍归档。仅交互式提醒保留至用户处理。
-            n["awaiting_done"] = keep_pending
-    save.set("notes", notes)
+    mark_many_reminded(save, {note_id}, keep_pending=keep_pending)
+
+
+def mark_many_reminded(save, ids: set[str], *, keep_pending: bool = False) -> None:
+    """一次更新同批到期的记事，避免大量积压时重复写整份列表。"""
+    with save.edit_list("notes") as changes:
+        for n in changes["notes"]:
+            if n.get("id") in ids:
+                n["reminded"] = True
+                n.pop("snoozed", None)
+                n["awaiting_done"] = keep_pending
+
+
+def reschedule(note: dict, due: datetime.datetime) -> None:
+    note.update(due=due.isoformat(" ", timespec="seconds"), reminded=False, snoozed=True)
+    note.pop("awaiting_done", None)
 
 
 def snooze_note(save, note_id: str, now: datetime.datetime) -> bool:
     """从点击时刻重新安排十分钟后的提醒，保留原 ID 和扩展字段。"""
-    notes = save.get("notes", []) or []
-    for note in notes:
-        if note.get("id") == note_id:
-            due = now + datetime.timedelta(minutes=10)
-            note.update(due=due.isoformat(" ", timespec="seconds"), reminded=False)
-            note.pop("awaiting_done", None)
-            save.set("notes", notes)
-            return True
+    with save.edit_list("notes") as changes:
+        for note in changes["notes"]:
+            if note.get("id") == note_id:
+                reschedule(note, now + datetime.timedelta(minutes=10))
+                return True
     return False
 
 
 def delete_note(save, note_id: str) -> None:
     """完成/删除：直接从列表移除。"""
-    notes = [n for n in (save.get("notes", []) or []) if n.get("id") != note_id]
-    save.set("notes", notes)
+    with save.edit_list("notes") as changes:
+        changes["notes"] = [n for n in changes["notes"] if n.get("id") != note_id]

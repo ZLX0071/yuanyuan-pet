@@ -1,0 +1,448 @@
+"""提醒中心：处理状态与系统横幅分开，关闭窗口不清空待办。"""
+import datetime as dt
+import sqlite3
+
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtGui import QKeySequence, QShortcut
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QLineEdit, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea,
+                             QTabWidget, QTextEdit, QVBoxLayout, QWidget)
+
+from .theme import STYLE
+
+
+CATEGORIES = {"note": "记事", "calendar": "日程", "focus": "专注", "water": "喝水", "rest": "久坐"}
+PAGE_SIZE = 30
+
+
+def button(label, action):
+    b = QPushButton(label)
+    b.setAutoDefault(False)
+    b.clicked.connect(action)
+    return b
+
+
+class ReminderDialog(QDialog):
+    def __init__(self, inbox, recent, on_change, now, test_notification=None):
+        super().__init__()
+        self.inbox, self.recent, self.on_change, self.now = inbox, recent, on_change, now
+        self.selected = set()
+        self.previous = None
+        self.last_records = None
+        self.page = 0
+        self.matches = []
+        self.checks = {}
+        self.setWindowTitle("缘缘 · 提醒中心")
+        self.setObjectName("sheet")
+        self.setStyleSheet(STYLE + """
+            #sheet QWidget#paper {background:#fffdfa; border-radius:12px;}
+            #sheet QWidget#paper[chosen="true"] {background:#e5f2eb;}
+            #sheet QComboBox {background:#fffdfa; padding:6px 10px; min-width:90px;}
+            #sheet QPushButton#undo {background:#f0e3cf; color:#664622; font-weight:600;}
+            #sheet QPushButton#batch:enabled {background:#366859; color:white;}
+            #sheet QLabel#meta {color:#366859; font-size:12px; font-weight:600;}
+            #sheet QLabel#hint {color:#765f51; font-size:13px;}
+            #sheet QLabel#title {font-size:16px; font-weight:500;}
+            #sheet QScrollArea > QWidget > QWidget {background:transparent;}
+        """)
+        self.resize(690, 620)
+        self.setMinimumWidth(625)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(12)
+        head = QLabel("提醒中心")
+        head.setObjectName("heading")
+        head.setMinimumHeight(36)
+        title = QHBoxLayout()
+        title.addWidget(head, 1)
+        title.addWidget(button("历史与隐私", self.manage))
+        self.undo_button = button("撤销", self.undo)
+        self.undo_button.setObjectName("undo")
+        title.addWidget(self.undo_button)
+        layout.addLayout(title)
+        self.filters = QWidget()
+        find = QHBoxLayout(self.filters)
+        find.setContentsMargins(0, 0, 0, 0)
+        self.category = QComboBox()
+        self.category.setAccessibleName("按类别筛选")
+        self.category.addItem("全部类别", "")
+        for key, label in CATEGORIES.items():
+            self.category.addItem(label, key)
+        self.search = QLineEdit()
+        self.search.setAccessibleName("搜索提醒")
+        self.search.setClearButtonEnabled(True)
+        self.search.setPlaceholderText("搜索内容、日期或时间")
+        find.addWidget(self.category)
+        find.addWidget(self.search, 1)
+        find.addWidget(button("重置", self.reset_filters))
+        layout.addWidget(self.filters)
+        self.tabs = QTabWidget()
+        self.lists = []
+        for name in ("待处理", "已延后", "已完成"):
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            self.tabs.addTab(scroll, name)
+            self.lists.append(scroll)
+        history = QWidget()
+        history_layout = QVBoxLayout(history)
+        history_layout.addWidget(QLabel("仅保留本次运行的最近 10 条通知，退出后清空。"))
+        self.log = QTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setPlaceholderText("还没有发出的提醒。")
+        history_layout.addWidget(self.log)
+        self.tabs.addTab(history, "最近提醒")
+        layout.addWidget(self.tabs)
+        self.toolbar = QWidget()
+        bar = QHBoxLayout(self.toolbar)
+        bar.setContentsMargins(2, 0, 0, 0)
+        self.select_page = QCheckBox("全选本页")
+        self.select_page.clicked.connect(self.toggle_page)
+        bar.addWidget(self.select_page)
+        self.select_all = button("选中全部", self.toggle_all)
+        bar.addWidget(self.select_all)
+        self.count = QLabel()
+        bar.addWidget(self.count, 1)
+        self.delay = button("延后 10 分钟", lambda: self.apply(self.selected, True))
+        self.done = button("完成所选", lambda: self.apply(self.selected, False))
+        self.done.setObjectName("batch")
+        bar.addWidget(self.delay)
+        bar.addWidget(self.done)
+        layout.addWidget(self.toolbar)
+        self.pager = QWidget()
+        pages = QHBoxLayout(self.pager)
+        pages.setContentsMargins(0, 0, 0, 0)
+        self.back = button("上一页", lambda: self.turn(-1))
+        self.page_info = QLabel()
+        self.forward = button("下一页", lambda: self.turn(1))
+        pages.addStretch()
+        pages.addWidget(self.back)
+        pages.addWidget(self.page_info)
+        pages.addWidget(self.forward)
+        pages.addStretch()
+        layout.addWidget(self.pager)
+        foot = QHBoxLayout()
+        self.hint = QLabel("待处理项会保留。切换筛选或翻页会清空勾选。")
+        self.hint.setObjectName("hint")
+        self.hint.setWordWrap(True)
+        foot.addWidget(self.hint, 1)
+        if test_notification:
+            test = QPushButton("测试通知")
+            test.setAutoDefault(False)
+            test.clicked.connect(lambda: self.hint.setText(test_notification()))
+            foot.addWidget(test)
+        notes = QPushButton("我的记事")
+        notes.setAutoDefault(False)
+        notes.clicked.connect(self.accept)
+        foot.addWidget(notes)
+        layout.addLayout(foot)
+        self.search.textChanged.connect(self.filter_changed)
+        self.category.currentIndexChanged.connect(self.filter_changed)
+        self.tabs.currentChanged.connect(self.filter_changed)
+        QShortcut(QKeySequence.StandardKey.Find, self, activated=self.focus_search)
+        QShortcut(QKeySequence.StandardKey.Undo, self, activated=self.undo)
+        self.refresh()
+        if self.previous and all(r[4] for r in self.previous):
+            self.tabs.setCurrentIndex(1)
+        timer = QTimer(self)
+        timer.timeout.connect(self.refresh)
+        timer.start(1000)
+
+    def focus_search(self):
+        if self.tabs.currentIndex() == 3:
+            self.tabs.setCurrentIndex(0)
+        self.search.setFocus()
+        self.search.selectAll()
+
+    def reset_filters(self):
+        self.search.clear()
+        self.category.setCurrentIndex(0)
+
+    def filter_changed(self):
+        if self.tabs.currentIndex() == 2:
+            scope = "本机保存" if self.inbox.keep_history else "仅本次运行"
+            self.hint.setText(f"{scope}最近 30 批。恢复后会回到待处理。")
+        else:
+            self.hint.setText("切换筛选或翻页会清空勾选。")
+        self.page = 0
+        self.selected.clear()
+        self.refresh(reset=True)
+
+    def turn(self, delta):
+        self.selected.clear()
+        self.page += delta
+        self.refresh(reset=True)
+
+    def toggle_page(self, state):
+        self.selected = set(self.checks) if state else set()
+        self.sync_checks()
+
+    def toggle_all(self):
+        self.selected = set() if len(self.selected) == len(self.matches) else {r[0] for r in self.matches}
+        self.sync_checks()
+
+    def sync_checks(self):
+        for key, check in self.checks.items():
+            check.setChecked(key in self.selected)
+        self.update_selection()
+
+    def choose(self, key, chosen):
+        if chosen:
+            self.selected.add(key)
+        else:
+            self.selected.discard(key)
+        self.update_selection()
+
+    def update_selection(self):
+        n = len(self.selected)
+        self.count.setText(f"已选 {n} / {len(self.matches)}" if n else f"共 {len(self.matches)} 条")
+        self.select_page.setEnabled(bool(self.checks))
+        self.select_page.setChecked(bool(self.checks) and self.selected.issuperset(self.checks))
+        self.select_all.setVisible(len(self.matches) > PAGE_SIZE)
+        self.select_all.setText("取消全选" if n == len(self.matches) else f"全选 {len(self.matches)} 条")
+        self.delay.setEnabled(bool(n))
+        self.done.setEnabled(bool(n))
+        archive = self.tabs.currentIndex() == 2
+        self.delay.setText("清除所选" if archive else "延后 10 分钟")
+        verb = "恢复" if archive else "完成"
+        self.done.setText(f"{verb} {n} 条" if n else verb + "所选")
+        for key, check in self.checks.items():
+            card = check.parentWidget()
+            chosen = key in self.selected
+            if card.property("chosen") != chosen:
+                card.setProperty("chosen", chosen)
+                card.style().unpolish(card)
+                card.style().polish(card)
+                card.update()
+
+    def refresh(self, reset=False):
+        content = "\n\n".join(self.recent)
+        if self.log.toPlainText() != content:
+            self.log.setPlainText(content)
+        rows = self.inbox.rows()
+        index = self.tabs.currentIndex()
+        records = self.inbox.records
+        if not reset and self.previous == rows and self.last_records is records:
+            return
+        self.last_records = records
+        old = {row[0]: row for row in self.matches}
+        self.previous = rows
+        history = self.inbox.history
+        self.undo_button.setVisible(bool(history))
+        if history:
+            change = history[-1]
+            verb = "延后" if change.later else "完成"
+            self.undo_button.setText(f"撤销{verb} · {len(change.before)} 条")
+        scope = "退出后保留" if self.inbox.keep_history else "仅本次运行"
+        self.undo_button.setToolTip(f"可逐次撤销最近 10 次完成或延后，{scope}")
+        total = sum(len(r.before) for r in records if not r.later)
+        self.tabs.setTabText(2, f"已完成  {total}")
+        self.filters.setVisible(index != 3)
+        self.toolbar.setVisible(index != 3)
+        self.pager.hide()
+        for i, name in enumerate(("待处理", "已延后")):
+            self.tabs.setTabText(i, f"{name}  {sum(r[4] == bool(i) for r in rows)}")
+        if index == 3:
+            return
+        kind = self.category.currentData()
+        words = self.search.text().casefold().split()
+        self.matches = []
+        for row in (self.inbox.completed() if index == 2 else rows):
+            if (index != 2 and row[4] != bool(index)) or (kind and row[1] != kind):
+                continue
+            if words:
+                date = dt.datetime.fromtimestamp(row[3])
+                content = f"{row[2]} {CATEGORIES[row[1]]} {date:%Y-%m-%d %H:%M %m月%d日}".casefold()
+                if not all(w in content for w in words):
+                    continue
+            self.matches.append(row)
+        self.selected.intersection_update(r[0] for r in self.matches if old.get(r[0]) == r)
+        pages = max(1, (len(self.matches) + PAGE_SIZE - 1) // PAGE_SIZE)
+        self.page = min(max(0, self.page), pages - 1)
+        self.pager.setVisible(pages > 1)
+        self.page_info.setText(f"第 {self.page + 1} / {pages} 页")
+        self.back.setEnabled(self.page > 0)
+        self.forward.setEnabled(self.page + 1 < pages)
+        scroll = self.lists[index]
+        offset = 0 if reset else scroll.verticalScrollBar().value()
+        previous = scroll.takeWidget()
+        if previous:
+            previous.deleteLater()
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 8, 4, 4)
+        layout.setSpacing(8)
+        self.checks = {}
+        if not self.matches:
+            empty = "没有延后的提醒" if index else "都处理好啦，歇一会儿吧。"
+            if index == 2:
+                empty = "在提醒中心完成的事项会显示在这里。"
+            label = QLabel("没有匹配的提醒，试试重置筛选。" if kind or words else empty)
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(label, 1)
+        for row in self.matches[self.page * PAGE_SIZE:(self.page + 1) * PAGE_SIZE]:
+            layout.addWidget(self.card(*row))
+        if self.matches:
+            layout.addStretch()
+        scroll.setWidget(body)
+        scroll.verticalScrollBar().setValue(offset)
+        self.sync_checks()
+
+    def card(self, key, kind, title, at, later):
+        card = QWidget()
+        card.setObjectName("paper")
+        row = QHBoxLayout(card)
+        row.setContentsMargins(14, 12, 12, 12)
+        check = QCheckBox()
+        check.setAccessibleName("选择 " + title)
+        self.checks[key] = check
+        check.clicked.connect(lambda checked: self.choose(key, checked))
+        row.addWidget(check)
+        details = QVBoxLayout()
+        category = CATEGORIES[kind]
+        when = dt.datetime.fromtimestamp(at)
+        meta = QLabel(f"{category}    ·    {when:%m月%d日 %H:%M}" + (" 再提醒" if later else ""))
+        archive = self.tabs.currentIndex() == 2
+        if archive:
+            meta.setText(f"{category}    ·    {when:%Y年%m月%d日 %H:%M} 完成")
+        meta.setObjectName("meta")
+        details.addWidget(meta)
+        text = QLabel(title)
+        text.setObjectName("title")
+        text.setTextFormat(Qt.TextFormat.PlainText)
+        text.setWordWrap(True)
+        text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        text.setMinimumHeight(text.heightForWidth(235))
+        details.addWidget(text)
+        row.addLayout(details, 1)
+        actions = ((True, "再延后 10 分钟" if later else "10 分钟后提醒"),
+                                (False, {"focus":"知道了", "water":"已喝水", "rest":"已起身",
+                                         "calendar":"知道了", "note":"完成"}[kind]))
+        if archive:
+            actions = ((True, "清除"), (False, "恢复"))
+        for snooze, caption in actions:
+            button = QPushButton(caption)
+            button.setAutoDefault(False)
+            button.setMinimumWidth(77 if archive or not snooze else 130)
+            button.setAccessibleName(f"{caption}，{title}")
+            if not snooze:
+                button.setObjectName("primary")
+            button.clicked.connect(lambda _, delay=snooze: self.apply({key}, delay))
+            row.addWidget(button)
+        return card
+
+    def apply(self, keys, later):
+        keys = set(keys)
+        expected = {row[0]: row for row in self.matches}
+        self.refresh()
+        keys.intersection_update(r[0] for r in self.matches if expected.get(r[0]) == r)
+        if not keys:
+            self.hint.setText("列表已更新，请重新选择。")
+            return
+        if self.tabs.currentIndex() == 2:
+            self.handle_completed(keys, remove=later)
+            return
+        try:
+            n = self.inbox.apply_many(keys, later, self.now())
+        except (sqlite3.Error, ValueError, OSError):
+            self.hint.setText("未能保存，原提醒仍在。请稍后重试。")
+            return
+        self.selected.clear()
+        self.on_change()
+        self.refresh()
+        if later and n == 1:
+            stamp = next(r[3] for r in self.previous if r[0] in keys)
+            self.hint.setText(f"已延后，将在 {dt.datetime.fromtimestamp(stamp):%m月%d日 %H:%M} 再提醒。")
+        else:
+            self.hint.setText(f"已将 {n} 条提醒各延后 10 分钟。" if later else f"已完成 {n} 条。")
+
+    def confirm(self, text):
+        return QMessageBox.question(self, "缘缘 · 历史与隐私", text,
+                                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                                    QMessageBox.StandardButton.Cancel) == QMessageBox.StandardButton.Yes
+
+    def manage(self):
+        box = QMessageBox(self)
+        box.setWindowTitle("历史与隐私")
+        box.setText("提醒中心 · 历史与隐私")
+        box.setInformativeText(
+            "保留最近 30 批完成记录，可撤销最近 10 次完成或延后。"
+            "记录含记事原文，日程标题从本机日历读取。\n\n"
+            + ("当前保存在本机存档，未加密。退出重启后仍可查看。" if self.inbox.keep_history
+               else "当前仅本次运行保留，退出后清空。"))
+        toggle = box.addButton("仅本次运行" if self.inbox.keep_history else "开启本地保存",
+                               QMessageBox.ButtonRole.ActionRole)
+        clear = box.addButton("清空历史", QMessageBox.ButtonRole.DestructiveRole)
+        box.setDefaultButton(box.addButton("返回", QMessageBox.ButtonRole.RejectRole))
+        box.exec()
+        if box.clickedButton() not in (clear, toggle):
+            return
+        keep = self.inbox.keep_history
+        if box.clickedButton() == toggle:
+            keep = not keep
+        if keep and not self.inbox.keep_history:
+            if not self.confirm("将本次和以后的历史保存在本机，包括记事原文。确定开启？"):
+                return
+            try:
+                self.inbox.enable_history()
+            except (sqlite3.Error, OSError):
+                self.hint.setText("未能保存设置，请重试。")
+                return
+            self.hint.setText("已开启本地历史，退出后仍可撤销。")
+            self.refresh(reset=True)
+            return
+        if not self.confirm("清空所有完成历史、撤销记录和最近通知摘要？待处理和已延后不受影响。此操作无法撤销。"):
+            return
+        try:
+            self.inbox.clear_history(keep)
+        except (sqlite3.Error, OSError):
+            self.hint.setText("未能清空，请重试。")
+            return
+        self.recent.clear()
+        self.search.clear()
+        self.filter_changed()
+        self.hint.setText("历史已清空。" + ("" if keep else "后续历史仅本次运行保留。"))
+
+    def handle_completed(self, keys, remove):
+        try:
+            if remove:
+                if not self.confirm(f"清除这 {len(keys)} 条完成记录及关联撤销，并清空本次通知摘要？此操作无法撤销。"):
+                    return
+                n = self.inbox.forget(keys)
+                self.recent.clear()
+                message = f"已清除 {n} 条完成记录。"
+            else:
+                n, skipped = self.inbox.reopen(keys)
+                message = f"已恢复 {n} 条到待处理。"
+                if skipped:
+                    message += f"另有 {skipped} 条重复或已停用，保留在历史中。"
+                if n:
+                    self.on_change()
+        except (sqlite3.Error, ValueError, OSError):
+            self.hint.setText("未能保存，历史仍在。请重试。")
+            return
+        self.selected.clear()
+        self.refresh(reset=True)
+        self.hint.setText(message)
+
+    def undo(self):
+        if not self.inbox.history:
+            return
+        affected = set(self.inbox.history[-1].before)
+        try:
+            restored, skipped = self.inbox.undo()
+        except (sqlite3.Error, ValueError, OSError):
+            self.hint.setText("撤销未能保存，请重试。")
+            return
+        self.on_change()
+        self.selected.clear()
+        self.refresh(reset=True)
+        if restored:
+            target = next((row for row in self.previous if row[0] in affected), None)
+            if target:
+                self.tabs.setCurrentIndex(int(target[4]))
+                if target not in self.matches:
+                    self.reset_filters()
+                if target in self.matches:
+                    self.page = self.matches.index(target) // PAGE_SIZE
+                    self.refresh(reset=True)
+                    self.lists[self.tabs.currentIndex()].ensureWidgetVisible(self.checks[target[0]])
+        self.hint.setText(f"已恢复 {restored} 条。" + (f"另有 {skipped} 条已变化，未覆盖。" if skipped else ""))
