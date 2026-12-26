@@ -1,9 +1,14 @@
 @echo off
-rem 缘缘桌宠启动器：双击即用（无黑窗口）；崩溃退出时 3 秒后自动重启，正常退出则不再拉起
+setlocal
 cd /d "%~dp0"
-:loop
-start /wait "" "%~dp0.venv\Scripts\pythonw.exe" "%~dp0main.py" --pack "%~dp0pets\yuanyuan"
+if not exist ".venv\Scripts\pythonw.exe" (
+  echo Python environment missing. Follow the Windows instructions in README.md.
+  pause
+  exit /b 1
+)
+start "" /wait ".venv\Scripts\pythonw.exe" "main.py"
 if errorlevel 1 (
-  timeout /t 3 /nobreak >nul
-  goto loop
+  echo Yuanyuan failed to start. Check data\logs or run .venv\Scripts\python.exe main.py
+  pause
+  exit /b 1
 )

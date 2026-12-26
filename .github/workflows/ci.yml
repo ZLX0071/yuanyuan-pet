@@ -2,29 +2,36 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, codex/mac-daily]
+    paths-ignore: ['**/*.md']
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   checks:
     runs-on: windows-latest
+    timeout-minutes: 20
     env:
-      PYTHONUTF8: "1"        # runner 的 PowerShell 默认 ANSI，中文输出会崩
+      PYTHONUTF8: "1"
       PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install -r requirements.txt
-      - name: 运行离线验收脚本
-        shell: pwsh
-        run: |
-          $checks = @("check_loader", "check_import", "check_save", "check_sense", "check_m45", "check_schedule", "check_p0", "check_p1",
-                     "check_timers", "check_inbox", "check_notes", "check_official_calendar", "check_recovery", "check_offline", "check_panel", "check_platform", "check_upgrade14", "check_gait", "check_motion")
-          $failed = 0
-          foreach ($c in $checks) {
-            python "scripts/$c.py"
-            if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Error "$c 未通过" }
-          }
-          if ($failed -ne 0) { exit 1 }
+          architecture: x64
+      - run: python -m pip install -r requirements.txt "pyinstaller>=6.11,<7"
+      - name: 离线回归、Windows 原生检查、构建与重启验收
+        run: python scripts/build_windows.py
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: YuanyuanPet-Windows-x64
+          path: dist/YuanyuanPet/
+          if-no-files-found: error
+          retention-days: 30

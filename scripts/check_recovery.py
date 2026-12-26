@@ -129,7 +129,7 @@ def child(step):
                 assert save.get("notes")[0]["awaiting_done"]
                 assert "复盘" not in str(save.get("calendar_seen"))
                 message = notify.call_args.args[1]
-                if sys.platform == "darwin":
+                if sys.platform in ("darwin", "win32"):
                     assert "离线记事" not in message and "复盘" not in message
                 else:
                     assert all(word in message for word in ("专注", "已开始", "复盘", "离线记事", "水")), message

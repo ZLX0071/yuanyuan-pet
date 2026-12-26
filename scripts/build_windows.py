@@ -1,0 +1,104 @@
+"""Windows x64 构建，真实启动两次后才交付。"""
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import struct
+import subprocess
+import sys
+import tempfile
+
+from desktop_checks import OFFLINE
+
+ROOT = Path(__file__).resolve().parents[1]
+PY = sys.executable
+PACKS = "bunny-blob demo-blob orange-blob yuanyuan yuanyuan-newyear yuanyuan-princess yuanyuan-silk".split()
+
+
+def run(*args, native=False, local=None):
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("YUANYUAN_") and k not in ("PYTHONOPTIMIZE", "PYTHONPATH")}
+    with tempfile.TemporaryDirectory() as profile:
+        env.update(PYTHONUTF8="1", QT_QPA_PLATFORM="windows" if native else "offscreen")
+        if local is None:
+            env["YUANYUAN_PROFILE"] = profile
+        else:
+            env["LOCALAPPDATA"] = str(local)
+        print(">", *args, flush=True)
+        subprocess.run(args, cwd=ROOT, env=env, timeout=300, check=True)
+
+
+def icon(path):
+    run(PY, "scripts/mac_icon.py")
+    folder = ROOT / "build/yuanyuan.iconset"
+    images = [(s, (folder / f"icon_{s}x{s}.png").read_bytes()) for s in (16, 32, 128, 256)]
+    offset = 6 + len(images) * 16
+    with path.open("wb") as out:
+        out.write(struct.pack("<HHH", 0, 1, len(images)))
+        for size, data in images:
+            out.write(struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(data), offset))
+            offset += len(data)
+        for _, data in images:
+            out.write(data)
+
+
+def smoke(app, local):
+    profile = local / "YuanyuanPet"
+    data = profile / "data"
+    marker = profile / "pets/yuanyuan-silk/自定义.txt"
+    for attempt in (1, 2):
+        run(app / "YuanyuanPet.exe", "--smoke", "2", native=True, local=local)
+        assert not (app / "data").exists()
+        logs = "".join(p.read_text(encoding="utf-8") for p in (data / "logs").glob("app-*.log"))
+        assert logs.count("[smoke]") == attempt and "Traceback" not in logs, logs[-2000:]
+        panel = data / "smoke/panel.png"
+        assert panel.stat().st_size > 1000
+        panel.unlink()
+        db = data / "pet-缘缘.db"
+        assert db.exists(), list(data.iterdir())
+        conn = sqlite3.connect(db)
+        try:
+            if attempt == 1:
+                marker.write_bytes(b"ok")
+                conn.execute("INSERT INTO kv VALUES ('test_restart','1')")
+                conn.commit()
+            else:
+                assert marker.read_bytes() == b"ok"
+                assert conn.execute("SELECT value FROM kv WHERE key='test_restart'").fetchone() == ("1",)
+        finally:
+            conn.close()
+
+
+def main():
+    if sys.platform != "win32" or struct.calcsize("P") != 8 or not __debug__:
+        raise SystemExit("需要 Windows 64 位 Python，且不可关闭断言")
+    for check in OFFLINE:
+        run(PY, f"scripts/check_{check}.py")
+    for check in ("notes", "official_calendar", "platform"):
+        run(PY, f"scripts/check_{check}.py", native=True)
+    (ROOT / "build").mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
+        work = Path(tmp)
+        badge = work / "pet.ico"
+        icon(badge)
+        options = []
+        for name in PACKS:
+            options.extend(["--add-data", f"{ROOT / 'pets' / name}{os.pathsep}pets/{name}"])
+        for module in ("pynput.keyboard._win32", "pynput.mouse._win32", "pynput._util.win32"):
+            options.extend(["--hidden-import", module])
+        run(PY, "-m", "PyInstaller", "--noconfirm", "--windowed", "--onedir",
+            "--name", "YuanyuanPet", "--icon", badge, "--paths", ROOT / "src",
+            "--distpath", work / "dist", "--specpath", work, "--workpath", work / "work",
+            "--exclude-module", "tkinter", "--exclude-module", "PyQt6.QtTest", *options, ROOT / "main.py")
+        app = work / "dist/YuanyuanPet"
+        smoke(app, work / "本机 存档")
+        dest = ROOT / "dist/YuanyuanPet"
+        if dest.exists():
+            dest = dest.parent / work.name / dest.name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(app, dest)
+        print("验收通过", dest)
+
+
+if __name__ == "__main__":
+    main()

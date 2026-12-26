@@ -9,9 +9,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = sys.executable
-# 明确列入离线检查，防止新加入的服务脚本被误执行。
-OFFLINE = ("notes official_calendar inbox companion gait import loader m45 motion offline p0 p1 "
-           "panel platform recovery save schedule sense timers upgrade14").split()
+from desktop_checks import OFFLINE
 NATIVE = ("notes", "official_calendar", "inbox", "recovery", "companion")
 
 

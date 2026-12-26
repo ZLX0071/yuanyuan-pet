@@ -51,16 +51,11 @@ from yuanyuan.sense.hooks import ForegroundPoller, start_hooks
 from yuanyuan.sense.reminders import ReminderScheduler, in_dnd
 from yuanyuan.settings_dialog import SettingsDialog
 
-if getattr(sys, "frozen", False):
-    PROJ_ROOT = Path(sys.executable).resolve().parent  # 便携包：exe 同级目录可写
-else:
-    PROJ_ROOT = Path(__file__).resolve().parents[2]
+from yuanyuan.runtime_paths import install_pets, profile_root
 
-SOURCE_ROOT = PROJ_ROOT
-if sys.platform == "darwin" and getattr(sys, "frozen", False):
-    PROJ_ROOT = Path.home() / "Library" / "Application Support" / "YuanyuanPet"
-if os.environ.get("YUANYUAN_PROFILE"):
-    PROJ_ROOT = Path(os.environ["YUANYUAN_PROFILE"]).resolve()
+FROZEN = getattr(sys, "frozen", False)
+SOURCE_ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parents[2]
+PROJ_ROOT = profile_root(SOURCE_ROOT, sys.platform, FROZEN, os.environ)
 
 APP_VERSION = "1.4.0"
 SILK_PACK = "yuanyuan-silk"
@@ -210,12 +205,7 @@ def main(argv: list[str]) -> int:
     if getattr(sys, "frozen", False) or PROJ_ROOT != SOURCE_ROOT:
         bundled = Path(getattr(sys, "_MEIPASS", SOURCE_ROOT)) / "pets"
         target = PROJ_ROOT / "pets"
-        if bundled.is_dir() and bundled != target:
-            import shutil
-            for folder in bundled.iterdir():
-                if folder.is_dir() and not (target / folder.name).exists():
-                    shutil.copytree(folder, target / folder.name)
-            print(f"[便携版] 宠物包已释放到 {target}")
+        install_pets(bundled, target)
 
     parser = argparse.ArgumentParser(description="缘缘桌宠")
     default_pack = PROJ_ROOT / "pets"
@@ -287,6 +277,7 @@ def main(argv: list[str]) -> int:
 
     app = QApplication([sys.argv[0], *argv])
     app.setApplicationName("缘缘桌宠")
+    app.setWindowIcon(QIcon(_tray_icon_pixmap()))
     app.setQuitOnLastWindowClosed(False)
 
     # 养成层
@@ -742,7 +733,8 @@ def main(argv: list[str]) -> int:
     if getattr(sys, "frozen", False):
         autostart_cmd = f'"{sys.executable}"'
     else:
-        autostart_cmd = f'"{PROJ_ROOT / ".venv" / "Scripts" / "pythonw.exe"}" "{PROJ_ROOT / "main.py"}"'
+        pythonw = Path(sys.executable).with_name("pythonw.exe")
+        autostart_cmd = f'"{pythonw if pythonw.is_file() else sys.executable}" "{SOURCE_ROOT / "main.py"}"'
 
     def open_settings() -> None:
         ctx = {
@@ -948,11 +940,12 @@ def main(argv: list[str]) -> int:
     # 感知层（T3）
     raw_q: queue.Queue = queue.Queue()
     try:
-        hooks = start_hooks(raw_q)
-        print("[感知] 系统空闲计时" if sys.platform == "darwin" else "[感知] 键鼠及热键已启动", flush=True)
+        hooks = None if args.smoke else start_hooks(raw_q)
+        if hooks:
+            print("[感知] 系统空闲计时" if sys.platform == "darwin" else "[感知] 键鼠及热键已启动", flush=True)
     except Exception as e:
         hooks = None
-        print(f"⚠ 键鼠监听启动失败（{e}），提醒与静默热键不可用", flush=True)
+        print(f"⚠ 键鼠监听启动失败（{e}），静默热键不可用，计时提醒仍生效", flush=True)
     aggregator = SenseAggregator(t0=time.monotonic())
     poller = ForegroundPoller()
     last_reply = {"text": None}
@@ -1058,14 +1051,14 @@ def main(argv: list[str]) -> int:
             if notes:
                 mark_many_reminded(save, {n["id"] for n in notes}, keep_pending=True)
             count = update_pending()
-            if sys.platform == "darwin":
+            if sys.platform in ("darwin", "win32"):
                 # 锁屏预览不展示私人正文。系统静音时不另弹桌宠气泡。
                 message = f"有 {count} 条提醒待处理，点击缘缘的数字角标查看。"
             try:
                 tray.showMessage("缘缘提醒", message, QSystemTrayIcon.MessageIcon.Information, 10000)
             except (OSError, RuntimeError):
                 print("[提醒] 系统通知不可用，已保留在提醒中心", flush=True)
-            if sys.platform != "darwin" and not panel.isVisible():
+            if sys.platform not in ("darwin", "win32") and not panel.isVisible():
                 bubble.show_text(message, 12)
             elif panel.isVisible() and not completed:
                 panel.show_feedback("有新提醒，可在提醒中心处理。")

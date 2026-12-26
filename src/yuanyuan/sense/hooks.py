@@ -95,6 +95,18 @@ class ForegroundPoller:
 
     def __init__(self):
         self.user32 = ctypes.windll.user32 if sys.platform == "win32" else None
+        if self.user32 is not None:
+            # ctypes 默认返回 32 位 int，Win64 的 HWND/HMONITOR 必须按指针传递。
+            pointer = ctypes.c_void_p
+            for name in ("GetForegroundWindow", "GetShellWindow", "GetDesktopWindow"):
+                fn = getattr(self.user32, name)
+                fn.argtypes = []
+                fn.restype = pointer
+            self.user32.GetWindowRect.argtypes = [pointer, ctypes.POINTER(_RECT)]
+            self.user32.MonitorFromWindow.argtypes = [pointer, ctypes.c_uint]
+            self.user32.MonitorFromWindow.restype = pointer
+            self.user32.GetMonitorInfoW.argtypes = [pointer, ctypes.POINTER(_MONITORINFO)]
+            self.user32.GetClassNameW.argtypes = [pointer, ctypes.c_wchar_p, ctypes.c_int]
         self._fullscreen = None
         if sys.platform == "darwin":
             try:
@@ -119,6 +131,11 @@ class ForegroundPoller:
         if self._fullscreen is not None:
             return self._fullscreen()
         if self.user32 is None or not hwnd:
+            return False
+        if hwnd in (self.user32.GetShellWindow(), self.user32.GetDesktopWindow()):
+            return False
+        name = ctypes.create_unicode_buffer(64)
+        if self.user32.GetClassNameW(hwnd, name, len(name)) and name.value in ("WorkerW", "Progman", "Shell_TrayWnd"):
             return False
         rect = _RECT()
         if not self.user32.GetWindowRect(hwnd, ctypes.byref(rect)):
