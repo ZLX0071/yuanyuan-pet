@@ -17,6 +17,7 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QPushButton
 from yuanyuan.ai.notes import add_note, mark_many_reminded
 from yuanyuan.engine.reminder_dialog import PAGE_SIZE, ReminderDialog
+from yuanyuan.engine.schedule_dialog import ScheduleDialog
 from yuanyuan.life.save import Save
 from yuanyuan.sense.calendar import CalendarWatch
 from yuanyuan.sense.inbox import ReminderInbox
@@ -132,7 +133,7 @@ class InboxTests(unittest.TestCase):
         d = self.dialog
         d.activateWindow()
         d.tabs.setCurrentIndex(3)
-        QTest.qWait(100)
+        self.assertTrue(QTest.qWaitForWindowActive(d, 2500))
         QTest.keySequence(d, QKeySequence(QKeySequence.StandardKey.Find))
         self.assertEqual(d.tabs.currentIndex(), 0)
         self.assertTrue(d.search.hasFocus())
@@ -155,6 +156,94 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(restored.rows(), self.box.rows())
         self.assertEqual(len(restored.history), 9)
         self.assertEqual(db.get("notes"), self.notes[10:])
+
+    def test_custom_batch_and_restart(self):
+        d = self.dialog
+        d.select_all.click()
+        original = self.box.rows()
+        def tomorrow():
+            dialog = app.activeModalWidget()
+            dialog.presets[0].click()
+            dialog.submit.click()
+        QTimer.singleShot(50, tomorrow)
+        d.plan.click()
+        target = dt.datetime(2026, 1, 2, 9).timestamp()
+        self.assertIn("78 条", d.hint.text())
+        box = self.reload_box()
+        self.assertEqual(box.reminders.items["water"]["next"], target)
+        self.assertEqual(sum(r[4] and r[3] == target for r in box.rows()), 78)
+        self.assertEqual(box.wake(target - 1), [])
+        self.assertEqual(box.undo(), (78, 0))
+        self.assertEqual(self.reload_box().rows(), original)
+        self.assertEqual(self.save.get("notes"), self.notes)
+
+    def test_custom_single_and_undo_to_previous_plan(self):
+        d = self.dialog
+        d.tabs.setCurrentIndex(1)
+        original = self.box.rows()
+        card = d.checks["rest"].parentWidget()
+        plan = next(b for b in card.findChildren(QPushButton) if b.text() == "改期…")
+        target = dt.datetime(2027, 1, 3, 12, 37)
+        def pick():
+            dialog = app.activeModalWidget()
+            dialog.date.setDate(target.date())
+            dialog.time.setTime(target.time())
+            dialog.submit.click()
+        QTimer.singleShot(50, pick)
+        plan.click()
+        self.assertEqual(d.matches[0][3], target.timestamp())
+        self.assertEqual(self.box.apply_many(["rest"], True, self.now, target=target.timestamp()), 0)
+        self.assertEqual(len(self.box.history), 1)
+        box = self.reload_box()
+        box.apply_many(["rest"], True, self.now, target=self.now + 60)
+        self.assertEqual(self.reload_box().undo(), (1, 0))
+        box = self.reload_box()
+        self.assertEqual(box.reminders.items["rest"]["next"], target.timestamp())
+        self.assertEqual(box.undo(), (1, 0))
+        self.assertEqual(self.reload_box().rows(), original)
+
+    def test_invalid_clock_and_cancel(self):
+        self.now = dt.datetime(2026, 12, 31, 23, 55, 47).timestamp()
+        d = self.dialog
+        dialog = ScheduleDialog(d, d.matches[:1], lambda: self.now)
+        self.addCleanup(dialog.close)
+        for minutes in (10, 30, 60, 120):
+            dialog.presets[minutes].click()
+            self.assertEqual(dialog.target, self.now + 60 * minutes)
+        dialog.presets[0].click()
+        self.assertEqual(dialog.target, dt.datetime(2027, 1, 1, 9).timestamp())
+        self.now = dialog.target
+        dialog.accept()
+        self.assertFalse(dialog.result())
+        self.assertFalse(dialog.submit.isEnabled())
+        self.assertIn("未来", dialog.preview.text())
+        d.checks["note:0"].click()
+        QTimer.singleShot(50, lambda: app.activeModalWidget().reject())
+        d.plan.click()
+        self.assertEqual(d.selected, {"note:0"})
+        self.assertFalse(self.box.records)
+        for invalid in (self.now, self.now - 1, True, "invalid", float("inf"), float("nan")):
+            with self.assertRaises(ValueError):
+                self.box.apply_many(d.selected, True, self.now, target=invalid)
+        self.assertEqual(self.save.get("notes"), self.notes)
+
+    def test_stale_batch_and_storage_error(self):
+        d = self.dialog
+        d.select_all.click()
+        def change():
+            self.box.apply_many({"note:1"}, True, self.now)
+            app.activeModalWidget().submit.click()
+        QTimer.singleShot(50, change)
+        d.plan.click()
+        self.assertIn("未改期", d.hint.text())
+        self.assertEqual(len(d.selected), 77)
+        before = self.box.rows()
+        with patch.object(self.save, "set_many", side_effect=sqlite3.OperationalError("full")):
+            QTimer.singleShot(50, lambda: app.activeModalWidget().submit.click())
+            d.plan.click()
+        self.assertIn("未能保存", d.hint.text())
+        self.assertEqual(before, self.reload_box().rows())
+        self.assertEqual(len(self.box.records), 1)
 
     def reload_box(self):
         db = Save(self.save.path)

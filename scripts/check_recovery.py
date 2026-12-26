@@ -11,7 +11,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 BASE = dt.datetime(2026, 1, 1, 23, 20).timestamp()
-STEPS = {"start": 0, "pause": 5, "wake": 10, "deliver": 46, "repeat": 47, "expired": 80, "final": 81, "history": 82, "reopened": 83}
+STEPS = {"start": 0, "pause": 5, "wake": 10, "deliver": 46, "repeat": 47, "expired": 80, "final": 81, "history": 82, "reopened": 83,
+         "reschedule": 84, "before_due": 85, "due": 87, "after_due": 88}
 
 
 def child(step):
@@ -109,6 +110,27 @@ def child(step):
                 assert panel.window.badge.text() == "2"
                 assert save.get("notes")[0]["awaiting_done"]
                 assert save.get("pomodoro_20260102") == 1
+            elif step in ("reschedule", "before_due", "due", "after_due"):
+                target = BASE + 87 * 60
+                def inspect_plan(dialog):
+                    if step == "reschedule":
+                        dialog.select_page.click()
+                        def choose():
+                            picker = QApplication.activeModalWidget()
+                            picker.set_time(dt.datetime.fromtimestamp(target))
+                            picker.submit.click()
+                        QTimer.singleShot(60, choose)
+                        dialog.plan.click()
+                    assert len(dialog.previous) == 2
+                    early = step in ("reschedule", "before_due")
+                    assert all(r[3] == target and r[4] == early for r in dialog.previous)
+                    assert panel.window.badge.isVisible() == (not early)
+                    return 0
+
+                from yuanyuan.engine.reminder_dialog import ReminderDialog
+                with patch.object(ReminderDialog, "exec", inspect_plan):
+                    actions["recent"]()
+                assert save.get("pomodoro_20260102") == 1
             elif step == "repeat":
                 assert save.get("pomodoro_20260101") == 1
                 assert panel.window.badge.text() == "4"
@@ -150,7 +172,7 @@ def child(step):
                     with patch.object(QDialog, "exec", clear):
                         actions["recent"]()
                 assert save.get("pomodoro_20260101") == 1
-            assert notify.call_count == int(step in ("deliver", "expired")), notify.call_args_list
+            assert notify.call_count == int(step in ("deliver", "expired", "due")), notify.call_args_list
             complete.append(True)
         except BaseException:
             errors.append(traceback.format_exc())
@@ -158,7 +180,7 @@ def child(step):
             QApplication.quit()
 
     def run(self):
-        QTimer.singleShot(600 if step in ("deliver", "repeat", "expired", "final") else 10, exercise)
+        QTimer.singleShot(600 if step in ("deliver", "repeat", "expired", "final", "reschedule", "before_due", "due", "after_due") else 10, exercise)
         QTimer.singleShot(8000, self.quit)
         return original()
 

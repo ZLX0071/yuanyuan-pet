@@ -152,11 +152,18 @@ class ReminderInbox:
         # 托盘和记事窗口也可操作尚未到点的提醒，不进入提醒中心的撤销栈。
         self.apply_many([key], later, now, remember=False)
 
-    def apply_many(self, keys, later, now, *, remember=True):
+    def apply_many(self, keys, later, now, *, remember=True, target=None):
+        """target 为统一的绝对时间。省略时保留原有逐条顺延十分钟的行为。"""
+        if target is not None:
+            if not later or not _valid_time(target) or int(target) <= now:
+                raise ValueError("改期必须指定未来时间")
+            target = int(target)
         keys = set(keys)
         visible = {row[0]: row for row in self.rows()}
         if remember:
             keys.intersection_update(visible)
+            if target is not None:
+                keys = {k for k in keys if not visible[k][4] or visible[k][3] != target}
         if not keys:
             return 0
         with self._edit(keys) as (items, habits, notes, changes):
@@ -166,18 +173,19 @@ class ReminderInbox:
             for key in keys:
                 row = visible.get(key)
                 base = max(now, row[3]) if row and row[4] else now
+                deadline = target if target is not None else base + 600
                 if key.startswith("note:"):
                     if later and key in positions:
-                        reschedule(notes[positions[key]], dt.datetime.fromtimestamp(base + 600))
+                        reschedule(notes[positions[key]], dt.datetime.fromtimestamp(deadline))
                     continue
                 if key in habits:
                     if not habits[key]["enabled"]:
                         continue
-                    habits[key]["next_at"] = base + 600 if later else now + self.reminders.items[key]["every_s"]
+                    habits[key]["next_at"] = deadline if later else now + self.reminders.items[key]["every_s"]
                 elif key not in items:
                     continue
                 if later:
-                    items[key] = {**items.get(key, {}), "at": base + 600, "later": True}
+                    items[key] = {**items.get(key, {}), "at": deadline, "later": True}
                 else:
                     items.pop(key, None)
             if not later:

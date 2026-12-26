@@ -7,6 +7,7 @@ from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QLineEdit, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea,
                              QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 
+from .schedule_dialog import ScheduleDialog
 from .theme import STYLE
 
 
@@ -104,7 +105,9 @@ class ReminderDialog(QDialog):
         self.delay = button("延后 10 分钟", lambda: self.apply(self.selected, True))
         self.done = button("完成所选", lambda: self.apply(self.selected, False))
         self.done.setObjectName("batch")
+        self.plan = button("批量改期…", lambda: self.schedule(self.selected))
         bar.addWidget(self.delay)
+        bar.addWidget(self.plan)
         bar.addWidget(self.done)
         layout.addWidget(self.toolbar)
         self.pager = QWidget()
@@ -201,6 +204,8 @@ class ReminderDialog(QDialog):
         self.delay.setEnabled(bool(n))
         self.done.setEnabled(bool(n))
         archive = self.tabs.currentIndex() == 2
+        self.plan.setVisible(not archive)
+        self.plan.setEnabled(bool(n))
         self.delay.setText("清除所选" if archive else "延后 10 分钟")
         verb = "恢复" if archive else "完成"
         self.done.setText(f"{verb} {n} 条" if n else verb + "所选")
@@ -229,7 +234,7 @@ class ReminderDialog(QDialog):
         self.undo_button.setVisible(bool(history))
         if history:
             change = history[-1]
-            verb = "延后" if change.later else "完成"
+            verb = "改期" if change.later else "完成"
             self.undo_button.setText(f"撤销{verb} · {len(change.before)} 条")
         scope = "退出后保留" if self.inbox.keep_history else "仅本次运行"
         self.undo_button.setToolTip(f"可逐次撤销最近 10 次完成或延后，{scope}")
@@ -301,6 +306,8 @@ class ReminderDialog(QDialog):
         when = dt.datetime.fromtimestamp(at)
         meta = QLabel(f"{category}    ·    {when:%m月%d日 %H:%M}" + (" 再提醒" if later else ""))
         archive = self.tabs.currentIndex() == 2
+        if later and when.year != dt.datetime.fromtimestamp(self.now()).year:
+            meta.setText(f"{category}    ·    {when:%Y年%m月%d日 %H:%M} 再提醒")
         if archive:
             meta.setText(f"{category}    ·    {when:%Y年%m月%d日 %H:%M} 完成")
         meta.setObjectName("meta")
@@ -327,9 +334,33 @@ class ReminderDialog(QDialog):
                 button.setObjectName("primary")
             button.clicked.connect(lambda _, delay=snooze: self.apply({key}, delay))
             row.addWidget(button)
+            if snooze and not archive:
+                plan = QPushButton("改期…")
+                plan.setAccessibleName(f"改期，{title}")
+                plan.setAutoDefault(False)
+                plan.clicked.connect(lambda: self.schedule({key}))
+                row.addWidget(plan)
         return card
 
-    def apply(self, keys, later):
+    def schedule(self, keys):
+        keys = set(keys)
+        rows = [r for r in self.matches if r[0] in keys]
+        if not rows or len(rows) != len(keys):
+            return
+        dialog = ScheduleDialog(self, rows, self.now)
+        try:
+            if not dialog.exec():
+                return
+            self.refresh()
+            current = {r[0]: r for r in self.matches}
+            if any(current.get(r[0]) != r for r in rows):
+                self.hint.setText("所选提醒已变化，本次未改期。请重新选择。")
+                return
+            self.apply(keys, True, target=dialog.target)
+        finally:
+            dialog.deleteLater()
+
+    def apply(self, keys, later, *, target=None):
         keys = set(keys)
         expected = {row[0]: row for row in self.matches}
         self.refresh()
@@ -341,14 +372,17 @@ class ReminderDialog(QDialog):
             self.handle_completed(keys, remove=later)
             return
         try:
-            n = self.inbox.apply_many(keys, later, self.now())
+            n = self.inbox.apply_many(keys, later, self.now(), target=target)
         except (sqlite3.Error, ValueError, OSError):
             self.hint.setText("未能保存，原提醒仍在。请稍后重试。")
             return
         self.selected.clear()
         self.on_change()
         self.refresh()
-        if later and n == 1:
+        if target is not None:
+            when = dt.datetime.fromtimestamp(target)
+            self.hint.setText(f"已将 {n} 条改至 {when:%Y年%m月%d日 %H:%M}。" if n else "已是所选时间，无需改期。")
+        elif later and n == 1:
             stamp = next(r[3] for r in self.previous if r[0] in keys)
             self.hint.setText(f"已延后，将在 {dt.datetime.fromtimestamp(stamp):%m月%d日 %H:%M} 再提醒。")
         else:

@@ -155,3 +155,28 @@ codesign --verify --deep --strict "../../v7-pet/缘缘桌宠.app"
 ```
 
 未验证真实锁屏和系统专注通知、中文输入法组合输入、Windows、远程 CI 和 Apple 公证。Cocoa 出现输入法通信警告，交互断言通过。未使用真实用户存档或真实通知，未调用付费模型，未推送、部署。
+
+## 本轮 · 灵活改期与跨重启恢复
+
+基于 76958c3。在「待处理」「已延后」保留原来逐项顺延 10 分钟的快捷按钮，新增「改期…」和「批量改期…」。快捷时长从点击时计算，提供 10 分钟、30 分钟、1 小时、2 小时。明天默认本机 09:00，可继续改日期和时间。预览最终时刻，拦截已过及无法转换的本地时刻。批量可统一提前或推迟，未改时间的条目不占用撤销记录。弹窗期间所选项变化则整批取消。
+
+复用原有记事、日常、日程、专注和撤销存档，沿用本地隐私选项。一次改期对应一次撤销，可恢复各自原计划，遇到已到期或后来修改的条目跳过。改期不改日历源、专注统计或日常周期。菜单栏和「我的记事」保持原十分钟快捷操作。
+
+### 隔离验收与启动
+
+- 使用临时存档与模拟通知，取消 AI 相关环境变量。18 个离线检查脚本通过，排除真实模型 check_ai.py。check_inbox 共 14 项，含跨年明天、跨页 78 条混合改期、精确时长、提前、跨重启撤销、过期、取消、弹窗期间数据变化、写入失败和历史隐私回归。一次并行 Cocoa 快捷键检查未通过，改用等待窗口激活替代固定等待，随后 offscreen 一轮、Cocoa 连续两轮全部通过。
+- check_recovery 在 offscreen 和 Cocoa 各完成 13 次进程启动。新增改期、未到点、到点和再次启动四个阶段，核对角标、记事、专注次数和模拟通知只触发一次。Cocoa check_companion 通过。
+- Cocoa 625 × 620 窗口实测跨页选择 38 条、明天预览、过期禁用、已延后与撤销，另检查日历弹层。测试截图在 build/v8-0.png 至 build/v8-4.png、build/cal8.png。
+- packaging/mac.spec 重新构建 Apple Silicon 应用。本地 ad hoc 严格深度验签、三秒 smoke 和交付副本复验通过。另用一份临时存档连续启动成品 5 次。前两次复核 77 条待处理，启动间用源码统一改期到明天 09:00，第三次启动后检查时间并用源码撤销、再改期到三秒后。过期后第四次启动补回 77 条，第五次仍为 77 条，专注只结算一次。成品以 smoke 启动，按钮交互用源码 Cocoa 窗口验证。
+- 证据见 build/check_*.py.log、build/v8-inbox-{offscreen,cocoa}.log、build/v8-recovery-mac.log、build/v8-companion-mac.log、build/mac-v8.log、build/v8-sign.log。输入法服务有通信警告，未测中文组合输入、真实锁屏与休眠、切换时区、夏令时重复时段、Windows、远端 CI 或 Apple 公证。未更改真实配置、发送真实通知、调用付费服务、推送或部署。
+
+仓库根目录隔离复测，重启时沿用同一临时目录。
+
+```bash
+export YUANYUAN_PROFILE="$(mktemp -d)"
+unset YUANYUAN_AI_API_KEY YUANYUAN_AI_BASE_URL YUANYUAN_AI_MODEL YUANYUAN_AI_TRUSTED_HOST
+QT_QPA_PLATFORM=cocoa .venv/bin/python scripts/check_inbox.py
+QT_QPA_PLATFORM=cocoa .venv/bin/python scripts/check_recovery.py
+codesign --verify --deep --strict "../../v8-pet/缘缘桌宠.app"
+"../../v8-pet/缘缘桌宠.app/Contents/MacOS/YuanyuanPet"
+```
