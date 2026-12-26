@@ -1,0 +1,157 @@
+"""隔离验证 SQLite 崩溃恢复、磁盘满、只读、备份和损坏处理。"""
+from contextlib import closing
+import os
+from types import SimpleNamespace
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from yuanyuan.life.save import Save
+
+
+class StorageTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="存档 测试")
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.path = self.folder / "pet-缘缘.db"
+
+    def test_read_error_is_not_missing(self):
+        with closing(Save(self.path)) as db:
+            db.set("notes", ["私人测试"])
+            db._conn.set_authorizer(lambda *args: sqlite3.SQLITE_DENY)
+            with self.assertRaises(sqlite3.DatabaseError):
+                db.get("notes", [])
+
+    def test_real_disk_limit_and_readonly(self):
+        with closing(Save(self.path)) as db:
+            db.set("notes", ["原内容"])
+            pages = db._conn.execute("PRAGMA page_count").fetchone()[0]
+            db._conn.execute(f"PRAGMA max_page_count={pages}")
+            with self.assertRaises(sqlite3.OperationalError):
+                db.set_many({"notes": [], "large": "x" * 500000})
+            self.assertEqual(db.get("notes"), ["原内容"])
+            self.assertIn("空间", db.problem)
+            db._conn.execute("PRAGMA max_page_count=10000")
+            db._conn.execute("PRAGMA query_only=ON")
+            with self.assertRaises(sqlite3.OperationalError):
+                db.probe()
+            self.assertIn("只读", db.problem)
+            db._conn.execute("PRAGMA query_only=OFF")
+            db.probe()
+            self.assertFalse(db.problem)
+        with closing(Save(self.path)) as db:
+            self.assertEqual(db.get("notes"), ["原内容"])
+            self.assertIsNone(db.get("large"))
+
+    def test_interrupted_transaction(self):
+        with closing(Save(self.path)) as db:
+            db.set_many({"notes": ["已提交"], "focus_session": {"remaining": 300}})
+        script = """
+import sqlite3, os, sys
+conn = sqlite3.connect(sys.argv[1])
+conn.execute('PRAGMA cache_size=2')
+conn.execute('BEGIN IMMEDIATE')
+conn.execute("UPDATE kv SET value='[]' WHERE key='notes'")
+conn.execute("INSERT INTO kv VALUES ('scratch', zeroblob(400000))")
+os._exit(27)
+"""
+        child = subprocess.run([sys.executable, "-c", script, self.path], timeout=15)
+        self.assertEqual(child.returncode, 27)
+        with closing(Save(self.path, recover=False)) as db:
+            self.assertEqual(db.get("notes"), ["已提交"])
+            self.assertEqual(db.get("focus_session"), {"remaining": 300})
+            self.assertIsNone(db.get("scratch"))
+
+    def test_snapshot_recovery(self):
+        with closing(Save(self.path)) as db:
+            db.set("notes", ["原内容"])
+            backup = db.export(self.folder)
+            db.set("notes", ["已修改"])
+            self.assertNotEqual(backup, db.export(self.folder))
+        self.path.write_bytes(b"broken archive" * 100)
+        original = self.path.read_bytes()
+        with self.assertRaises(sqlite3.DatabaseError):
+            Save(self.path, recover=False)
+        self.assertEqual(self.path.read_bytes(), original)
+        with self.assertRaises(ValueError):
+            Save.restore(self.path, self.path)
+        with patch("os.replace", side_effect=PermissionError), self.assertRaises(PermissionError):
+            Save.restore(self.path, backup)
+        self.assertEqual(self.path.read_bytes(), original)
+        old = Save.restore(self.path, backup)
+        self.assertEqual(old.read_bytes(), original)
+        with closing(Save(self.path, recover=False)) as db:
+            self.assertEqual(db.get("notes"), ["原内容"])
+        self.assertEqual(list(backup.parent.iterdir()), [backup])
+
+    def test_locked(self):
+        with closing(Save(self.path)) as db, closing(sqlite3.connect(self.path)) as other:
+            db.set("safe", 2)
+            other.execute("BEGIN EXCLUSIVE")
+            with self.assertRaises(sqlite3.OperationalError):
+                db.get("safe", 0)
+            self.assertIn("占用", db.problem)
+            other.rollback()
+            self.assertEqual(db.get("safe"), 2)
+
+    def test_storage_dialog(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
+        from yuanyuan.engine.storage_dialog import StorageDialog, space_warning, open_save
+        from yuanyuan.life.save import InvalidArchive
+        app = QApplication.instance() or QApplication([])
+        with patch("shutil.disk_usage", return_value=SimpleNamespace(free=1024)):
+            self.assertIn("空间", space_warning(self.folder))
+        with closing(Save(self.path)) as db:
+            db.set("notes", ["私密示例"])
+            ui = StorageDialog(self.folder, save=db, interrupted=True)
+            ui.show()
+            app.processEvents()
+            self.assertTrue(ui.backup.isVisible())
+            with patch.object(QFileDialog, "getExistingDirectory", return_value=""):
+                ui.backup.click()
+                self.assertFalse(list(self.folder.glob("Yuanyuan-*")))
+            with patch.object(QFileDialog, "getExistingDirectory", return_value=str(self.folder)):
+                ui.backup.click()
+                self.assertIn("已校验", ui.status.text())
+            db._conn.execute("PRAGMA query_only=ON")
+            ui.retry.click()
+            self.assertIn("只读", ui.status.text())
+            db._conn.execute("PRAGMA query_only=OFF")
+            ui.retry.click()
+            self.assertIn("通过", ui.status.text())
+            ui.close()
+        backup, = self.folder.glob("Yuanyuan-*/*.db")
+        self.path.write_bytes(b"invalid" * 300)
+        dialog = StorageDialog(self.folder, error=InvalidArchive(), damaged=self.path)
+        dialog.show()
+        app.processEvents()
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(backup), "")), \
+                patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel) as ask, \
+                patch.object(QMessageBox, "information"):
+            dialog.restore.click()
+            self.assertEqual(self.path.read_bytes(), b"invalid" * 300)
+            ask.return_value = QMessageBox.StandardButton.Yes
+            dialog.restore.click()
+            self.assertTrue(dialog.result())
+        with closing(open_save(self.path, smoke=True)) as db:
+            self.assertEqual(db.get("notes"), ["私密示例"])
+
+    def test_bad_row(self):
+        with closing(Save(self.path)) as db:
+            db.set("notes", [])
+            with db._conn:
+                db._conn.execute("UPDATE kv SET value='{'")
+        with self.assertRaises(sqlite3.DatabaseError):
+            Save(self.path, recover=False)
+        self.assertFalse(list(self.folder.glob("*.corrupt-*")))
+
+
+if __name__ == "__main__":
+    unittest.main()

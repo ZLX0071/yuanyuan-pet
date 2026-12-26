@@ -43,7 +43,10 @@ def save_section(path: str | Path, section: str, value) -> None:
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
         staging = Path(tmp.name)
     try:
-        staging.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        with staging.open("w", encoding="utf-8") as stream:
+            json.dump(data, stream, ensure_ascii=False, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
         os.replace(staging, path)
     finally:
         staging.unlink(missing_ok=True)

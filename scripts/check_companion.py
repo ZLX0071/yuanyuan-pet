@@ -121,6 +121,22 @@ def check():
     water.actions()[0].trigger()
     reminder_menu.aboutToShow.emit()
     assert "10 分钟" not in water.title()
+    # 读取仍然可用，写入被系统拒绝。专注与提醒必须保持原状态。
+    life.save._conn.execute("PRAGMA query_only=ON")
+    pet.actions["toggle_focus"]()
+    assert not panel.focus.on and "只读" in life.save.problem
+    pet.actions["reminder"]("water", False)
+    assert life.save.get("reminders")["water"]["enabled"]
+    QTest.qWait(1200)
+    assert pet.storage_badge.isVisible()
+    life.save._conn.execute("PRAGMA query_only=OFF")
+    def check_storage(dialog):
+        dialog.retry.click()
+        assert "通过" in dialog.status.text() or "空间" in dialog.status.text()
+        return 0
+    with patch.object(yy.StorageDialog, "exec", check_storage):
+        pet.storage_badge.click()
+    assert not life.save.problem and not pet.storage_badge.isVisible()
     click("toggle_focus")
     assert panel.focus.on and panel.isVisible(), (panel.focus.on, panel.isVisible())
     yy.add_note(life.save, dict(id="due", due="2025-01-01 00:00", text="离线测试", reminded=False))

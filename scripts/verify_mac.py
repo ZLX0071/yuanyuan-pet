@@ -10,7 +10,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = sys.executable
 from desktop_checks import OFFLINE
-NATIVE = ("notes", "official_calendar", "inbox", "recovery", "companion")
+NATIVE = ("storage", "notes", "official_calendar", "inbox", "recovery", "companion")
 
 
 def main():
@@ -66,6 +66,7 @@ def main():
         ("复制", "ditto", app, copy),
         ("复验副本", "codesign", "--verify", "--deep", "--strict", "--verbose=1", copy),
         ("启动成品", copy / "Contents/MacOS/YuanyuanPet", "--smoke", "3"),
+        ("异常退出恢复", PYTHON, "scripts/check_crash.py", copy / "Contents/MacOS/YuanyuanPet"),
     ]
     for command in commands:
         if not step(*command):

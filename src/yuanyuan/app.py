@@ -42,7 +42,8 @@ from yuanyuan.sense.inbox import ReminderInbox
 from yuanyuan.engine.bubble import Bubble, ChatInput
 from yuanyuan.engine.chat_window import ChatWindow
 from yuanyuan.engine.pet_window import PetWindow
-from yuanyuan.life.save import Save
+from yuanyuan.engine.storage_dialog import StorageDialog, open_save, space_warning
+from yuanyuan.life.save import storage_message
 from yuanyuan.life.schedule import ScheduleEngine
 from yuanyuan.life.stats import Evolution
 from yuanyuan.sense.calendar import CalendarWatch
@@ -184,6 +185,8 @@ def _make_tray(app: QApplication, actions: dict, reminders: ReminderScheduler,
     a_set = QAction("设置", menu)
     a_set.triggered.connect(lambda: actions["settings"]())
     menu.addAction(a_set)
+    storage = menu.addAction("本地存档与备份…")
+    storage.triggered.connect(lambda: actions["storage"]())
     menu.addSeparator()
     a_share = QAction("把这只宠物打包分享…", menu)
     a_share.triggered.connect(lambda: actions["share_pack"]())
@@ -196,7 +199,7 @@ def _make_tray(app: QApplication, actions: dict, reminders: ReminderScheduler,
     quit_act.triggered.connect(app.quit)
     tray.setContextMenu(menu)
     tray.show()
-    return tray, {"center": center, "silent": a_silent, "focus": a_focus, "pause": a_pause, "menu": menu, "reminders": reminder_refs}
+    return tray, {"storage": storage, "center": center, "silent": a_silent, "focus": a_focus, "pause": a_pause, "menu": menu, "reminders": reminder_refs}
 
 
 def main(argv: list[str]) -> int:
@@ -208,12 +211,38 @@ def main(argv: list[str]) -> int:
         except Exception:
             pass
 
-    # 便携版首次运行：把内置宠物包释放到可写目录（必须在参数解析前，默认包路径依赖它）
-    if getattr(sys, "frozen", False) or PROJ_ROOT != SOURCE_ROOT:
-        bundled = Path(getattr(sys, "_MEIPASS", SOURCE_ROOT)) / "pets"
-        target = PROJ_ROOT / "pets"
-        install_pets(bundled, target)
+    app = QApplication([sys.argv[0], *argv])
+    app.setApplicationName("缘缘桌宠")
+    app.setWindowIcon(QIcon(_tray_icon_pixmap()))
+    app.setQuitOnLastWindowClosed(False)
+    folder = PROJ_ROOT / "data"
+    smoke = any(arg.split("=")[0] == "--smoke" for arg in argv)
+    while True:
+        try:
+            (folder / "logs").mkdir(parents=True, exist_ok=True)
+            if FROZEN or PROJ_ROOT != SOURCE_ROOT:
+                bundled = Path(getattr(sys, "_MEIPASS", SOURCE_ROOT)) / "pets"
+                install_pets(bundled, PROJ_ROOT / "pets")
+            log_path = folder / "logs" / f"app-{datetime.date.today():%Y%m%d}.log"
+            log_file = open(log_path, "a", encoding="utf-8", buffering=1)
+            break
+        except OSError as exc:
+            if smoke or not StorageDialog(folder, error=exc).exec():
+                return 1
+    old = sys.stdout, sys.stderr, sys.excepthook
+    try:
+        return _run(argv, app, log_file)
+    except (OSError, sqlite3.Error) as exc:
+        if not smoke:
+            from PyQt6.QtWidgets import QMessageBox
+            QMessageBox.warning(None, "缘缘 · 启动未完成", storage_message(exc) + "处理后请重新启动。")
+        return 1
+    finally:
+        sys.stdout, sys.stderr, sys.excepthook = old
+        log_file.close()
 
+
+def _run(argv, app, log_file):
     parser = argparse.ArgumentParser(description="缘缘桌宠")
     default_pack = PROJ_ROOT / "pets"
     packs = [f.parent for f in default_pack.glob("*/manifest.json") if f.is_file()]
@@ -232,9 +261,6 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     # ---- 稳定性基建（T5.2）：文件日志 / 全局异常钩子 / 单实例锁 ----
-    (PROJ_ROOT / "data" / "logs").mkdir(parents=True, exist_ok=True)
-    log_path = PROJ_ROOT / "data" / "logs" / f"app-{datetime.date.today():%Y%m%d}.log"
-
     class _Tee:
         def __init__(self, *streams):
             self._streams = streams
@@ -253,14 +279,24 @@ def main(argv: list[str]) -> int:
                 except Exception:
                     pass
 
-    log_file = open(log_path, "a", encoding="utf-8", buffering=1)
     sys.stdout = _Tee(sys.stdout, log_file)
     sys.stderr = _Tee(sys.stderr, log_file)
-    sys.excepthook = lambda tp, val, tb: log_file.write(
-        "".join(traceback.format_exception(tp, val, tb)) + "\n")
+    last_warning = -float("inf")
+
+    def exception_hook(tp, val, tb):
+        nonlocal last_warning
+        if isinstance(val, (sqlite3.Error, OSError)):
+            now = time.monotonic()
+            if now - last_warning > 60:
+                last_warning = now
+                sys.stderr.write("[存档] " + storage_message(val) + "\n")
+            return
+        sys.stderr.write("".join(traceback.format_exception(tp, val, tb)) + "\n")
+
+    sys.excepthook = exception_hook
 
     lock = QLockFile(str(PROJ_ROOT / "data" / "yuanyuan.lock"))
-    if not lock.tryLock(200):
+    while not lock.tryLock(200):
         # 仅向持锁的进程发出无内容的召回请求，其他配置和新进程不接收。
         valid, pid, _, _ = lock.getLockInfo()
         if valid and pid > 0 and not args.smoke:
@@ -273,8 +309,11 @@ def main(argv: list[str]) -> int:
                 return 1
             print("已请求正在运行的缘缘回到当前屏幕。")
             return 0
-        print("未能取得存档锁，请检查存档权限和正在运行的实例。")
-        return 1
+        if args.smoke:
+            return 1
+        error = PermissionError() if lock.error() == QLockFile.LockError.PermissionError else OSError()
+        if not StorageDialog(PROJ_ROOT / "data", error=error).exec():
+            return 1
 
     if args.pack is None:
         print("pets/ 下没有宠物包。先运行 scripts/make_demo_pack.py 生成示例包。")
@@ -285,6 +324,13 @@ def main(argv: list[str]) -> int:
     except PackError as e:
         print(f"❌ 宠物包加载失败：{e}")
         return 1
+    save = open_save(PROJ_ROOT / "data" / f"pet-{pack.name}.db", args.smoke)
+    if save is None:
+        return 1
+    interrupted = save.get("session_open") is True
+    if interrupted:
+        print("[存档] 已检查上次中断的会话", flush=True)
+    save.set("session_open", True)
     # 记住这只宠物（P0-1）
     try:
         _remember_pack(config_path, pack.path.name, (default_pack / SILK_PACK) in packs)
@@ -294,13 +340,6 @@ def main(argv: list[str]) -> int:
     for w in pack.warnings:
         print(f"⚠ {w}")
 
-    app = QApplication([sys.argv[0], *argv])
-    app.setApplicationName("缘缘桌宠")
-    app.setWindowIcon(QIcon(_tray_icon_pixmap()))
-    app.setQuitOnLastWindowClosed(False)
-
-    # 养成层
-    save = Save(PROJ_ROOT / "data" / f"pet-{pack.name}.db")
     evolution = Evolution(pack, save)
     size_key = _size_key(pack.path.name)
     pack.scale = save.get(size_key, pack.scale)
@@ -594,34 +633,46 @@ def main(argv: list[str]) -> int:
         chat_window.raise_()
         chat_window.edit.setFocus()
 
-    def toggle_focus() -> None:
-        now = focus.now()
-        if focus.on:
-            if not focus.remaining_s(now):
-                return  # 等待下一次轮询结算，避免到点取消
-            focus.cancel()
-            feedback = "提前结束，本轮未计入。"
-            panel.show_feedback(feedback)
-        else:
-            mins = int(focus.start(now) // 60)
-            sm.force(pack.default_state)
-            feedback = f"接下来 {mins} 分钟我安静陪你～"
-        save.set("focus_session", focus.snapshot())
+    def commit_focus(before, now):
+        try:
+            save.set("focus_session", focus.snapshot())
+        except (OSError, sqlite3.Error):
+            focus.restore(before, now)
+            panel.show_feedback("专注更改未保存，请检查存档。")
+            return False
         sync_focus_label()
         refresh_tooltip()
+        return True
+
+    def toggle_focus() -> None:
+        now = focus.now()
+        before = focus.snapshot()
+        if focus.on:
+            if not focus.remaining_s(now):
+                return
+            focus.cancel()
+            feedback = "提前结束，本轮未计入。"
+        else:
+            mins = int(focus.start(now) // 60)
+            feedback = f"接下来 {mins} 分钟我安静陪你～"
+        if not commit_focus(before, now):
+            return
+        if focus.on:
+            sm.force(pack.default_state)
+        else:
+            panel.show_feedback(feedback)
         if not silent["on"] and not panel.isVisible():
             bubble.place_above(window.frameGeometry())
             bubble.show_text(feedback, 5)
 
     def pause_focus() -> None:
         now = focus.now()
+        before = focus.snapshot()
         if focus.paused:
             focus.resume(now)
         elif not focus.pause(now):
             return
-        save.set("focus_session", focus.snapshot())
-        sync_focus_label()
-        refresh_tooltip()
+        commit_focus(before, now)
 
     actions["pause_focus"] = pause_focus
     actions["toggle_silent"] = toggle_silent
@@ -650,8 +701,8 @@ def main(argv: list[str]) -> int:
     window.show()
 
     def set_roaming(enabled):
-        window.set_roaming(enabled)
         save.set("roaming", enabled)
+        window.set_roaming(enabled)
 
     def recall():
         panel.hide()
@@ -686,15 +737,20 @@ def main(argv: list[str]) -> int:
     inbox = ReminderInbox(save, reminders, calendar_watch)
     inbox.persist()
 
-    def persist_reminders():
-        inbox.persist()
+    def persist_reminders(**changes):
+        inbox.persist(**changes)
         update_pending()
         for key, act in tray_refs["reminders"].items():
             act.setChecked(reminders.is_enabled(key))
 
     def set_reminder(kind, enabled):
+        before = reminders.items[kind].copy()
         reminders.set_enabled(kind, enabled, now=focus.now())
-        persist_reminders()
+        try:
+            persist_reminders()
+        except (sqlite3.Error, OSError):
+            reminders.items[kind] = before
+            tray_refs["reminders"][kind].setChecked(before["enabled"])
 
     def respond(kind, snooze):
         if reminders.is_enabled(kind):
@@ -726,6 +782,24 @@ def main(argv: list[str]) -> int:
 
     tray, tray_refs = _make_tray(app, actions, reminders, rebuild_switch_menu)
     tray_holder["tray"] = tray
+    low_space = space_warning(save.path.parent)
+
+    def storage_status():
+        problem = save.problem or low_space
+        text = "存档需要检查" if problem else "上次退出中断，已重载" if interrupted else ""
+        tray_refs["storage"].setText((text or "本地存档与备份") + "…")
+        window.storage_badge.setVisible(bool(text))
+        window.storage_badge.setToolTip(text + " · 点击查看本地存档")
+
+    def show_storage():
+        nonlocal interrupted, low_space
+        StorageDialog(save.path.parent, save=save, interrupted=interrupted).exec()
+        interrupted = False
+        low_space = space_warning(save.path.parent)
+        storage_status()
+
+    actions["storage"] = show_storage
+    storage_status()
 
     def sync_focus_label():
         tray_refs["pause"].setVisible(focus.on)
@@ -761,8 +835,8 @@ def main(argv: list[str]) -> int:
         return ai_holder["cfg"] or load_config(config_path).get("ai")
 
     def apply_scale(scale: float) -> None:
-        pack.scale = scale
         save.set(size_key, scale)
+        pack.scale = scale
         apply_stage_scale()
 
     actions["resize_pet"] = apply_scale
@@ -775,8 +849,7 @@ def main(argv: list[str]) -> int:
 
     def persist_settings() -> None:
         chat_window.set_online(ai_holder["provider"] is not None)
-        persist_reminders()
-        save.set("focus_duration", focus.duration)
+        persist_reminders(focus_duration=focus.duration)
         sync_focus_label()
 
     def open_settings() -> None:
@@ -1066,7 +1139,13 @@ def main(argv: list[str]) -> int:
         now_dt = datetime.datetime.fromtimestamp(wall)
         if focus.running and tray_refs["menu"].isVisible():
             sync_focus_label()
-        completed = focus.finish_due(save, wall)
+        if now < retry_after:
+            return
+        try:
+            completed = focus.finish_due(save, wall)
+        except (sqlite3.Error, OSError):
+            retry_after = now + 10
+            return
         if completed:
             pending_focus = focus.pending_notice(save, wall)
             result = evolution.do("focus_done")
@@ -1077,8 +1156,6 @@ def main(argv: list[str]) -> int:
             refresh_tooltip()
             print(f"[专注] {completed}", flush=True)
 
-        if now < retry_after:
-            return
         try:
             if quiet(wall):
                 calendar_watch.defer(wall)
@@ -1143,7 +1220,13 @@ def main(argv: list[str]) -> int:
                 bubble.show_text(f"（都{now_dt.hour}点啦…还不睡吗？我在这守着，你去休息吧）", 12)
                 print("[深夜] 晚安问候已送出", flush=True)
 
+    def check_space():
+        nonlocal low_space
+        low_space = space_warning(save.path.parent)
+
     life_timer = QTimer()
+    if not args.smoke:
+        life_timer.timeout.connect(check_space)
     life_timer.timeout.connect(lambda: (evolution.tick((1 / 60) * args.fast_life),
                                         evolution.save_stats(), refresh_tooltip()))
     life_timer.start(60_000 if args.smoke <= 0 else 1_000)
@@ -1174,6 +1257,7 @@ def main(argv: list[str]) -> int:
         print("[召回] 已响应重复启动", flush=True)
 
     calendar_timer = QTimer()
+    calendar_timer.timeout.connect(storage_status)
     calendar_timer.timeout.connect(check_recall)
     calendar_timer.timeout.connect(check_calendar)
     calendar_timer.start(1000)
@@ -1189,11 +1273,11 @@ def main(argv: list[str]) -> int:
         sm._decision_timer.stop()
         tray.hide()
         try:
-            save.set("screen", window.screen().name())
-            evolution.save_stats()
-            save.set("pet_x", window.x())  # P0-1：记住站位
-        except Exception:
-            pass
+            save.set_many({"screen": window.screen().name(), "pet_x": window.x(),
+                           "stats": evolution.as_dict(), "last_seen": time.time(),
+                           "session_open": False})
+        except (sqlite3.Error, OSError, AttributeError):
+            print("[存档] 未保存退出状态，下次启动将检查完整性。")
         save.close()
         if hooks is not None:
             for k in ("keyboard", "mouse", "hotkeys"):

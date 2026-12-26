@@ -1,78 +1,124 @@
-"""SQLite 存档（T2.1/T2.5）：KV 结构 + 损坏自愈（损坏时备份为 .corrupt-* 并重新开始）"""
-
+"""本地 SQLite 存档。桌面应用在校验失败时保留原件，由用户选择恢复。"""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+import errno
 import json
-import uuid
+import os
+from pathlib import Path
+import shutil
 import sqlite3
+import tempfile
 import threading
 import time
-from pathlib import Path
+import uuid
 
 
-def _init_kv_table(conn: sqlite3.Connection) -> None:
-    # 固定建表语句（无任何外部输入参与拼接）；数据读写全部走参数化查询
+class InvalidArchive(sqlite3.DatabaseError):
+    pass
+
+
+def storage_message(exc):
+    """仅返回操作建议，避免在通知中泄露路径或内容。"""
+    code = getattr(exc, "sqlite_errorcode", 0) & 255
+    if (code == sqlite3.SQLITE_FULL or getattr(exc, "errno", None) == errno.ENOSPC
+            or getattr(exc, "winerror", None) in (39, 112)):
+        return "磁盘空间不足。请释放空间，再检查存档。"
+    if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or getattr(exc, "winerror", None) in (32, 33):
+        return "存档正被占用。请关闭其他使用此存档的程序后重试。"
+    if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB) or isinstance(exc, InvalidArchive):
+        return "存档未通过完整性检查。请保留原件，选择之前导出的备份恢复。"
+    if (code in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_PERM) or isinstance(exc, PermissionError)
+            or getattr(exc, "errno", None) == errno.EROFS):
+        return "目录或文件只读。请恢复写入权限，或将完整便携目录复制到可写位置。"
+    return "存档读写失败。请检查磁盘空间、目录权限和设备连接。"
+
+
+def _init_kv_table(conn):
     conn.execute("PRAGMA secure_delete=ON")
     conn.execute("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT)")
     conn.commit()
 
 
-class Save:
-    """单连接 + 线程锁：AI 工作线程也会读写存档（check_same_thread=False + Lock）。"""
+def _check(conn):
+    conn.execute("PRAGMA trusted_schema=OFF")
+    if conn.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
+        raise InvalidArchive("数据库校验失败")
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='kv' AND type='table'").fetchone():
+        raise InvalidArchive("不是缘缘存档")
+    if [c[1] for c in conn.execute("PRAGMA table_info(kv)")] != ["key", "value"]:
+        raise InvalidArchive("存档结构不兼容")
+    for key, value in conn.execute("SELECT key, value FROM kv"):
+        try:
+            if not isinstance(key, str) or not isinstance(value, str):
+                raise ValueError
+            json.loads(value)
+        except (ValueError, RecursionError) as exc:
+            raise InvalidArchive("存档数据不完整") from exc
 
-    def __init__(self, db_path: str | Path):
+
+def _snapshot(conn, destination):
+    # 只复制已提交的 KV 数据，不导入外部数据库的触发器或其他表。
+    with closing(sqlite3.connect(destination)) as target:
+        _init_kv_table(target)
+        with target:
+            target.executemany("INSERT INTO kv VALUES (?, ?)", conn.execute("SELECT key, value FROM kv"))
+        _check(target)
+
+
+class Save:
+    def __init__(self, db_path: str | Path, *, recover=True):
         self.path = Path(db_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._conn = self._open()
+        self.problem = ""
+        self._conn = self._open(recover)
 
-    def _open(self) -> sqlite3.Connection:
+    def _open(self, recover):
+        existing = self.path.exists()
+        conn = sqlite3.connect(self.path, timeout=1, check_same_thread=False)
         try:
-            conn = sqlite3.connect(self.path, check_same_thread=False)
-            try:
-                _init_kv_table(conn)
-            except sqlite3.DatabaseError:
-                conn.close()  # 必须先释放句柄，否则 Windows 上无法改名/删除
-                raise
-            return conn
-        except sqlite3.DatabaseError as exc:
-            # 忙、只读、磁盘满都不意味着存档损坏。
-            code = getattr(exc, "sqlite_errorcode", 0) & 255
-            if code not in (11, 26) and str(exc) not in (
-                    "file is not a database", "database disk image is malformed"):
-                raise
-            self._quarantine()
-            conn = sqlite3.connect(self.path, check_same_thread=False)
+            if existing and not recover:
+                _check(conn)
             _init_kv_table(conn)
             return conn
+        except sqlite3.DatabaseError as exc:
+            conn.close()
+            # 仅旧版 API 保留自动隔离行为。交互版绝不默默重置。
+            if not recover or getattr(exc, "sqlite_errorcode", 0) & 255 not in (
+                    sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+                raise
+            self._quarantine()
+            return self._open(False)
 
-    def _quarantine(self) -> None:
+    def _quarantine(self):
         bad = self.path.with_name(f"{self.path.name}.corrupt-{int(time.time())}-{uuid.uuid4().hex}")
-        self.path.rename(bad)  # 备份失败时保留原件，禁止删除
-        print(f"⚠ 存档损坏，已备份为 {bad.name}，从新存档开始", flush=True)
+        self.path.rename(bad)
 
-    def get(self, key: str, default=None):
+    @contextmanager
+    def _access(self):
         with self._lock:
             try:
-                row = self._conn.execute(
-                    "SELECT value FROM kv WHERE key = ?", (key,)
-                ).fetchone()
-            except sqlite3.DatabaseError:
+                yield
+            except (sqlite3.Error, OSError) as exc:
+                self.problem = storage_message(exc)
+                raise
+
+    def get(self, key: str, default=None):
+        with self._access():
+            row = self._conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+            if row is None:
                 return default
-        if row is None:
-            return default
-        try:
-            return json.loads(row[0])
-        except (json.JSONDecodeError, TypeError):
-            return default
+            try:
+                return json.loads(row[0])
+            except (ValueError, TypeError, RecursionError) as exc:
+                raise InvalidArchive("存档字段无法读取") from exc
 
     @contextmanager
     def edit_list(self, key: str):
-        """锁住整个读改写过程，并把相关键合并到同一事务。读失败时禁止覆盖。"""
-        with self._lock:
-            row = self._conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
-            items = json.loads(row[0]) if row else []
+        """锁住整个读改写过程，并把相关键合并到同一事务。"""
+        with self._access():
+            items = self.get(key, [])
             if not isinstance(items, list):
                 raise ValueError("存档列表格式异常")
             changes = {key: items}
@@ -83,18 +129,59 @@ class Save:
         self.set_many({key: value})
 
     def set_many(self, values: dict) -> None:
-        """同一事务提交有关联的状态，避免崩溃后重复结算。"""
         rows = [(key, json.dumps(value, ensure_ascii=False)) for key, value in values.items()]
-        with self._lock, self._conn:
+        with self._access(), self._conn:
             self._conn.executemany(
                 "INSERT INTO kv(key, value) VALUES(?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                rows,
-            )
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value", rows)
 
-    def close(self) -> None:
+    def probe(self):
+        with self._access():
+            _check(self._conn)
+            self.set("storage_checked_ns", time.time_ns())
+            self.problem = ""
+
+    def export(self, directory):
+        """用户选择备份位置。只发布已校验的单库副本。"""
+        folder = Path(directory) / (time.strftime("Yuanyuan-%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8])
+        folder.mkdir(mode=0o700)
+        try:
+            with self._lock, tempfile.TemporaryDirectory(dir=folder) as tmp:
+                stage = Path(tmp) / self.path.name
+                _snapshot(self._conn, stage)
+                target = folder / self.path.name
+                stage.rename(target)
+                return target
+        except Exception:
+            if not any(folder.iterdir()):
+                folder.rmdir()
+            raise
+
+    @staticmethod
+    def restore(path, source):
+        """仅允许在独占应用锁且数据库已关闭时调用。验证通过后原子替换。"""
+        path, source = Path(path), Path(source)
+        if source.name != path.name or source.resolve() == path.resolve() or path.is_symlink():
+            raise ValueError("请选择另一个备份文件夹内同名的存档文件。")
+        for db in (path, source):
+            if any(Path(str(db) + ext).exists() for ext in ("-journal", "-wal", "-shm")):
+                raise ValueError("存在未合并的数据库日志。请保留整个目录，暂勿替换。")
+        with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+            stage = Path(tmp) / path.name
+            uri = source.resolve().as_uri() + "?mode=ro&immutable=1"
+            with closing(sqlite3.connect(uri, uri=True)) as conn:
+                _check(conn)
+                if not conn.execute("SELECT 1 FROM kv LIMIT 1").fetchone():
+                    raise InvalidArchive("备份为空")
+                _snapshot(conn, stage)
+            old = path.with_name(path.name + ".corrupt-" + uuid.uuid4().hex)
+            with path.open("rb") as src, old.open("xb") as dest:
+                shutil.copyfileobj(src, dest)
+                dest.flush()
+                os.fsync(dest.fileno())
+            os.replace(stage, path)
+            return old
+
+    def close(self):
         with self._lock:
-            try:
-                self._conn.close()
-            except sqlite3.Error:
-                pass
+            self._conn.close()

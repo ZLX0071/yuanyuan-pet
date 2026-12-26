@@ -53,6 +53,15 @@ class PetWindow(QWidget):
         self.resize(math.ceil(max(sz.width() for sz in sizes)),
                     math.ceil(max(sz.height() for sz in sizes)))
 
+        self.storage_badge = QPushButton("!", self)
+        self.storage_badge.setAccessibleName("查看存档状态")
+        self.storage_badge.setFixedSize(24, 24)
+        self.storage_badge.move(1, 1)
+        self.storage_badge.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.storage_badge.setStyleSheet("QPushButton {background:#985008;color:white;font-size:15px;"
+                                         "font-weight:600;border:2px solid #fff8ea;border-radius:12px;}")
+        self.storage_badge.hide()
+        self.storage_badge.clicked.connect(lambda: self.actions["storage"]())
         self.badge = QPushButton(self)
         self.badge.setFixedSize(24, 24)
         self.badge.setCursor(Qt.CursorShape.PointingHandCursor)

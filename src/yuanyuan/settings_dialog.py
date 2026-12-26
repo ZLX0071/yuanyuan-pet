@@ -8,6 +8,7 @@ from __future__ import annotations
 from .engine.theme import STYLE
 
 import math
+import sqlite3
 import re
 import sys
 
@@ -330,7 +331,7 @@ class SettingsDialog(QDialog):
     def _save(self) -> None:
         try:
             self._apply()
-        except OSError:
+        except (OSError, sqlite3.Error):
             QMessageBox.warning(self, "保存失败", "请检查配置文件格式、目录权限和磁盘空间后重试。")
 
     def _apply(self) -> None:
@@ -363,23 +364,31 @@ class SettingsDialog(QDialog):
         }
         if not self._env_ai and ai_cfg != self._original_ai and (self._original_ai or ai_cfg["api_key"] or ai_cfg["base_url"]):
             self.ctx["save_ai_cfg"](ai_cfg)
-        # 提醒
-        for kind, (cb, sp) in self.rem_widgets.items():
-            item = self.ctx["reminders"].items[kind]
-            if item["enabled"] == cb.isChecked() and item["every_min"] == sp.value():
-                continue
-            item["enabled"] = cb.isChecked()
-            item["every_min"] = sp.value()
-            item["every_s"] = sp.value() * 60
-            item["next"] = self.ctx["now"]() + item["every_s"]
-        # 专注
-        self.ctx["set_focus_min"](self.sp_focus.value())
-        # 大小
-        if abs(self.sp_scale.value() - self.ctx["get_scale"]()) > 1e-6:
-            self.ctx["apply_scale"](self.sp_scale.value())
-        # 在可能被系统拒绝的启动项变更之前持久化日常设置。
-        if "persist_settings" in self.ctx:
-            self.ctx["persist_settings"]()
+        items = self.ctx["reminders"].items
+        before = {k: v.copy() for k, v in items.items()}
+        old_duration = self.ctx["get_focus_min"]()
+        try:
+            # 提醒
+            for kind, (cb, sp) in self.rem_widgets.items():
+                item = self.ctx["reminders"].items[kind]
+                if item["enabled"] == cb.isChecked() and item["every_min"] == sp.value():
+                    continue
+                item["enabled"] = cb.isChecked()
+                item["every_min"] = sp.value()
+                item["every_s"] = sp.value() * 60
+                item["next"] = self.ctx["now"]() + item["every_s"]
+            # 专注
+            self.ctx["set_focus_min"](self.sp_focus.value())
+            # 大小
+            if abs(self.sp_scale.value() - self.ctx["get_scale"]()) > 1e-6:
+                self.ctx["apply_scale"](self.sp_scale.value())
+            # 在可能被系统拒绝的启动项变更之前持久化日常设置。
+            if "persist_settings" in self.ctx:
+                self.ctx["persist_settings"]()
+        except (OSError, sqlite3.Error):
+            items.update(before)
+            self.ctx["set_focus_min"](old_duration)
+            raise
         # 自启
         if sys.platform == "win32" and self._startup is not None:
             enabled = self.cb_autostart.isChecked()

@@ -60,8 +60,7 @@ class Evolution:
         if last != today:
             yesterday = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
             self.streak = streak + 1 if last == yesterday else 1  # 断一天重计
-            self.save.set("streak", self.streak)
-            self.save.set("last_active_date", today)
+            self.save.set_many({"streak": self.streak, "last_active_date": today})
         else:
             self.streak = streak
 
@@ -88,24 +87,27 @@ class Evolution:
         if not cfg:
             return None
         today = datetime.date.today().isoformat()
+        changes = {}
         gain_mul = 1.0
         if interaction_id == "feed" and self.save.get("last_feed_date") != today:
             gain_mul = 2.0  # 每日首喂双倍亲密度（稀缺感）
-            self.save.set("last_feed_date", today)
-            print("[养成] 今日首喂，亲密度双倍！", flush=True)
+            changes["last_feed_date"] = today
         cd_min = float(cfg.get("cooldown_min", 0) or 0)
         if cd_min > 0:
             last_use = float(self.save.get(f"last_use_{interaction_id}", 0) or 0)
             if time.time() - last_use < cd_min * 60:
                 return ("__cooldown__", 0.0)
-            self.save.set(f"last_use_{interaction_id}", time.time())
+            changes[f"last_use_{interaction_id}"] = time.time()
         mood_gain = float(cfg.get("mood", 0))
         if self.mood < 30:
             mood_gain *= 0.5  # 心情低落：蔫了，互动效果减半（数值耦合）
-        self.hunger = max(0.0, min(100.0, self.hunger + float(cfg.get("hunger", 0))))
-        self.mood = max(0.0, min(100.0, self.mood + mood_gain))
-        self.intimacy = min(100.0, self.intimacy + float(cfg.get("intimacy", 0)) * gain_mul)
-        self.save_stats()
+        stats = {
+            "hunger": max(0.0, min(100.0, self.hunger + float(cfg.get("hunger", 0)))),
+            "mood": max(0.0, min(100.0, self.mood + mood_gain)),
+            "intimacy": min(100.0, self.intimacy + float(cfg.get("intimacy", 0)) * gain_mul),
+        }
+        self.save.set_many({**changes, "stats": stats, "last_seen": time.time()})
+        self.hunger, self.mood, self.intimacy = stats["hunger"], stats["mood"], stats["intimacy"]
         state = cfg.get("state")
         duration = float(cfg.get("duration_s", 0)) or None
         return (state, duration) if state else None
@@ -133,8 +135,7 @@ class Evolution:
         return {"hunger": self.hunger, "mood": self.mood, "intimacy": self.intimacy}
 
     def save_stats(self) -> None:
-        self.save.set("stats", self.as_dict())
-        self.save.set("last_seen", time.time())
+        self.save.set_many({"stats": self.as_dict(), "last_seen": time.time()})
 
     def summary(self) -> str:
         return f"饱食 {self.hunger:.0f} / 心情 {self.mood:.0f} / 亲密度 {self.intimacy:.0f}（{self.stage}）"

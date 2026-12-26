@@ -23,6 +23,7 @@ from yuanyuan.sense.focus import FocusTimer
 
 class TestSave(dict):
     set = dict.__setitem__
+    set_many = dict.update
 
 
 def main():

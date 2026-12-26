@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 from desktop_checks import OFFLINE
+from check_crash import check_crash
 
 ROOT = Path(__file__).resolve().parents[1]
 PY = sys.executable
@@ -87,7 +88,7 @@ def main():
         raise SystemExit("需要 Windows 64 位 Python，且不可关闭断言")
     for check in OFFLINE:
         run(PY, f"scripts/check_{check}.py")
-    for check in ("notes", "official_calendar", "platform"):
+    for check in ("storage", "notes", "official_calendar", "platform"):
         run(PY, f"scripts/check_{check}.py", native=True)
     (ROOT / "build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
@@ -105,6 +106,7 @@ def main():
             "--exclude-module", "tkinter", "--exclude-module", "PyQt6.QtTest", *options, ROOT / "main.py")
         app = work / "dist/YuanyuanPet"
         smoke(app, work / "本机 存档")
+        check_crash(app / "YuanyuanPet.exe")
         dest = ROOT / "dist/YuanyuanPet"
         if dest.exists():
             dest = dest.parent / work.name / dest.name

@@ -107,12 +107,14 @@ class ReminderInbox:
         return list(ready)
 
     def persist(self, **changes):
+        items = self.items.copy()
         for kind in self.HABITS:
             if not self.reminders.is_enabled(kind):
-                self.items.pop(kind, None)
-            elif self.items.get(kind, {}).get("later"):
-                self.items[kind]["at"] = self.reminders.items[kind]["next"]
-        self.save.set_many({self.KEY: self.items, "reminders": self.reminders.snapshot(), **changes})
+                items.pop(kind, None)
+            elif items.get(kind, {}).get("later"):
+                items[kind] = dict(items[kind], at=self.reminders.items[kind]["next"])
+        self.save.set_many({self.KEY: items, "reminders": self.reminders.snapshot(), **changes})
+        self.items = items
 
     @property
     def history(self):
