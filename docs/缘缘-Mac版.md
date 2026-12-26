@@ -130,11 +130,13 @@ python tools/puppy/preview.py build/preview.mp4
 
 ## 存档与权限
 
+从菜单栏爪印打开「本地存档与备份」。详见[存档安全和恢复](存档安全.md)。
+
 - 打包版保存在 `~/Library/Application Support/YuanyuanPet/`。其中 `data` 是配置和存档，`pets` 是可编辑的宠物包。更新不会覆盖已存在的同名包。源码版默认保存在仓库自身目录。
 - 此次未迁移旧 Windows 存档。需要保留进度时，先退出两端，备份新旧 data，再复制相应的 pet-缘缘.db。无需迁移 API 密钥。
 - Mac 读取系统空闲时长，不安装键鼠监听，不支持 Windows 专用的打字识别、前台应用切换感知及全局静默热键。登录时启动请在系统设置的登录项中添加应用。
 - 默认无 AI 配置。启用后会向所选服务发送聊天、相关记忆及养成上下文，密钥保存在本机 data/config.json。别把 data 目录发给别人。检查更新改为从菜单手动触发。
-- 当前为 Apple Silicon 本机临时签名版本，未进行 Apple 公证。未验证 Windows 打包、长期耗电、热插拔、全屏切换及真实 AI 服务。
+- 当前为 Apple Silicon 本机临时签名版本，未进行 Apple 公证。未验证长期耗电、热插拔、全屏切换及真实 AI 服务。
 
 ## 从源码复现
 
