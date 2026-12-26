@@ -332,7 +332,9 @@ class ReminderDialog(QDialog):
             item = self.inbox.items[key]
             state = "待处理" if not later else "本次改期" if at != item["slot"] else "下次"
             date = when.strftime("%Y/%m/%d" if when.year != dt.datetime.fromtimestamp(self.now()).year else "%m月%d日")
-            meta.setText(f"{recurrence.describe(item['rule'])}\n{state}  {date} {when:%H:%M}")
+            tag = recurrence.date_label(item["rule"], when.date()) if at == item["slot"] else ""
+            suffix = f" · {tag}" if tag and tag != "工作日" else ""
+            meta.setText(f"{recurrence.describe(item['rule'])}{suffix}\n{state}  {date} {when:%H:%M}")
             meta.setWordWrap(True)
         meta.setObjectName("meta")
         details.addWidget(meta)
@@ -416,7 +418,11 @@ class ReminderDialog(QDialog):
             return
         if action in ("新增", "修改"):
             self.reveal(key)
-        when = dt.datetime.fromtimestamp(self.inbox.items[key]["at"])
+        item = self.inbox.items[key]
+        if not item["later"]:
+            self.hint.setText("已保存，本次仍在待处理。")
+            return
+        when = dt.datetime.fromtimestamp(item["at"])
         self.hint.setText(f"已{action}，下次提醒在 {when:%Y年%m月%d日 %H:%M}。")
 
     def reveal(self, key):

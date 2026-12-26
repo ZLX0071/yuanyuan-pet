@@ -167,7 +167,7 @@ class ReminderInbox:
         with self._edit({key}) as (items, habits, notes, changes):
             before = self._states({key}, items, habits, notes)
             if action in ("新增", "修改"):
-                items[key] = recurrence.planned(text, deepcopy(rule), now)
+                items[key] = recurrence.planned(text, deepcopy(rule), now, original=items.get(key))
             elif action == "跳过":
                 items[key] = recurrence.advance(items[key], now)
             elif action == "停止":

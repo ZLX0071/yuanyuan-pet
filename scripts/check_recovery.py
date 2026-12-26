@@ -14,6 +14,9 @@ BASE = dt.datetime(2026, 1, 1, 23, 20).timestamp()
 STEPS = {"start": 0, "pause": 5, "wake": 10, "deliver": 46, "repeat": 47, "expired": 80, "final": 81, "history": 82, "reopened": 83,
          "reschedule": 84, "before_due": 85, "due": 87, "after_due": 88,
          "series": 89, "series_due": 90, "series_undo": 91}
+for phase, day in (("cn_setup", "2025-12-31 08:59"), ("cn_holiday", "2026-01-01 10:00"),
+                   ("cn_makeup", "2026-01-04 09:00"), ("cn_undo", "2026-01-04 09:01")):
+    STEPS[phase] = (dt.datetime.fromisoformat(day).timestamp() - BASE) / 60
 
 
 def child(step):
@@ -40,7 +43,36 @@ def child(step):
                 button = next(b for b in label.parentWidget().findChildren(QPushButton) if b.text() == caption)
                 button.click()
 
-            if step == "start":
+            if step.startswith("cn_"):
+                def inspect_cn(dialog):
+                    box = dialog.inbox
+                    if step == "cn_setup":
+                        actions["reminder"]("water", False)
+                        actions["reminder"]("rest", False)
+                        box.change_repeat("新增", now, text="离线工作日",
+                                          rule=dict(start="2025-12-31T09:00:00", step=1,
+                                                    days=list(range(5)), calendar="CN"))
+                        return 0
+                    assert panel.window.badge.text() == "1" or step == "cn_undo"
+                    [row] = box.rows()
+                    if step == "cn_holiday":
+                        assert not row[4] and dt.datetime.fromtimestamp(row[3]).day == 31
+                    elif step == "cn_makeup":
+                        assert not row[4] and row[3] == now
+                        click_item(dialog, "离线工作日", "完成")
+                        old = box.items[row[0]]
+                        rule = dict(old["rule"], exceptions={"2026-01-05": False})
+                        box.change_repeat("修改", now, key=row[0], rule=rule, text=old["text"])
+                        assert dt.datetime.fromtimestamp(box.rows()[0][3]).day == 6
+                    else:
+                        assert dt.datetime.fromtimestamp(row[3]).day == 6
+                        dialog.undo_button.click()
+                        assert dt.datetime.fromtimestamp(box.rows()[0][3]).day == 5
+                    return 0
+
+                with patch.object(QDialog, "exec", inspect_cn):
+                    actions["recent"]()
+            elif step == "start":
                 actions["respond"]("water", True)
                 actions["toggle_focus"]()
                 assert save.get("focus_session")["deadline"] == BASE + 1500
@@ -202,7 +234,7 @@ def child(step):
                     with patch.object(QDialog, "exec", clear):
                         actions["recent"]()
                 assert save.get("pomodoro_20260101") == 1
-            assert notify.call_count == int(step in ("deliver", "expired", "due", "series_due")), notify.call_args_list
+            assert notify.call_count == int(step in ("deliver", "expired", "due", "series_due", "cn_makeup")), notify.call_args_list
             complete.append(True)
         except BaseException:
             errors.append(traceback.format_exc())
@@ -242,9 +274,11 @@ if __name__ == "__main__":
             if k.startswith("YUANYUAN_AI_"):
                 del env[k]
         for name in STEPS:
+            if name == "cn_setup":
+                env["YUANYUAN_PROFILE"] = str(Path(tmp, "cn"))
             result = subprocess.run([sys.executable, __file__, name], env=env, capture_output=True, timeout=30)
             if result.returncode:
                 sys.stderr.buffer.write(result.stdout + result.stderr)
                 raise SystemExit(f"{name} 未通过")
             print(f"✓ {name}", flush=True)
-        assert not any("Traceback" in f.read_text(encoding="utf-8") for f in Path(tmp, "data/logs").glob("*.log"))
+        assert not any("Traceback" in f.read_text(encoding="utf-8") for f in Path(tmp).rglob("*.log"))

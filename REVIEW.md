@@ -206,3 +206,29 @@ QT_QPA_PLATFORM=cocoa .venv/bin/python scripts/check_recovery.py
 codesign --verify --deep --strict "../../v9-pet/缘缘桌宠.app"
 "../../v9-pet/缘缘桌宠.app/Contents/MacOS/YuanyuanPet"
 ```
+
+## 本轮 · 中国大陆工作日与个人例外
+
+基于 b91955e。新建重复提醒可选「工作日（中国大陆）」。旧版工作日规则保留「固定周一至周五」，编辑时可切换。内置国务院办公厅[2026 年安排](https://www.beijing.gov.cn/zhengce/zhengcefagui/202511/t20251104_4258873.html)和[2027 年安排](https://gaj.wuhan.gov.cn/jmzx/gwyxx/202611/t20261106_2875651.html)，日历离线使用，其他年份按周一至周五并提示。按本机日历和时钟计算，不强制北京时间。
+
+- 打开「例外日期」，在日历选择指定提醒、指定跳过或还原当天。支持从下拉列表跳回原日期。「应用到预览」后，保存外层编辑才会写入。例外只作用于本条计划，优先于统一放假和补班，也可用于普通周期。
+- 更改其他日期不会重置当前待处理和本次改期。编辑存入原有本机撤销记录，默认可跨重启撤销。节假日重启时，旧期待办留在提醒中心，不补发工作日横幅。主动改到休息日的本次提醒照常处理。
+- 未接入在线日历或外部账户，沿用原本地存档与历史隐私设置。未收录单位特殊安排，日历更新方式见 docs/缘缘-Mac版.md。
+
+### 复核记录
+
+- 仅临时配置、模拟时钟与通知、测试数据。18 个离线 check 脚本均通过，未运行真实服务 check_ai.py。check_inbox 在 offscreen 和 Mac Cocoa 各通过 22 项。用例覆盖两年逐日生成预期序列、连续长假、周末补班、跨年回退、个人增删例外、异常日期、还原与取消、旧版规则、单次改期保留和跨重启撤销。另以随机种子 43 对照逐日枚举，500 组混合日历和日期例外结果一致。
+- check_recovery 在两种 Qt 平台插件各完成 20 次独立启动。新增隔离存档，检查元旦重启保留旧期待办且不发横幅，1 月 4 日周日补班触发一次，编辑例外后再次重启并撤销。Cocoa check_companion 通过。原生 625 × 620 提醒中心及弹窗截图在 build/v10-0.png 到 build/v10-3.png，涵盖春节默认计划、例外选择、修改后预览和列表。
+- packaging/mac.spec 构建 Apple Silicon 应用，ad hoc 严格深度验签、三秒 smoke 与交付副本复验通过。另用同一临时库启动成品 4 次，启动之间通过源码设置例外及撤销。固定星期保持 2027 年 2 月 5 日，大陆工作日跳至 14 日，指定跳过后为 15 日，跨重启撤销恢复 14 日。成品用 smoke 启动，按钮交互由源码 Cocoa 窗口验证。
+- 日志见 build/check_*.py.log、build/v10-inbox-cocoa.log、build/v10-recovery-mac.log、build/v10-companion-mac.log、build/mac-v10.log、build/v10-sign.log。输入法服务有通信警告。未验证跨时区和夏令时切换、真实系统休眠与通知、中文组合输入、Windows、远程 CI、Apple 公证。未使用真实用户存档或付费模型，未推送部署。
+
+仓库根目录执行以下命令可隔离复测和启动。重启复测请沿用同一临时目录。
+
+```bash
+export YUANYUAN_PROFILE="$(mktemp -d)"
+unset YUANYUAN_AI_API_KEY YUANYUAN_AI_BASE_URL YUANYUAN_AI_MODEL YUANYUAN_AI_TRUSTED_HOST
+QT_QPA_PLATFORM=cocoa .venv/bin/python scripts/check_inbox.py
+QT_QPA_PLATFORM=cocoa .venv/bin/python scripts/check_recovery.py
+codesign --verify --deep --strict "../../v10-pet/缘缘桌宠.app"
+"../../v10-pet/缘缘桌宠.app/Contents/MacOS/YuanyuanPet"
+```

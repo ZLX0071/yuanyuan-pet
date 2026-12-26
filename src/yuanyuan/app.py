@@ -36,6 +36,7 @@ from yuanyuan.engine.companion import CompanionPanel
 from yuanyuan.engine.animator import StateMachine
 from yuanyuan.engine.notes_dialog import NotesDialog
 from yuanyuan.engine.reminder_dialog import ReminderDialog
+from yuanyuan.sense.recurrence import should_notify
 from yuanyuan.sense.inbox import ReminderInbox
 from yuanyuan.engine.bubble import Bubble, ChatInput
 from yuanyuan.engine.chat_window import ChatWindow
@@ -1006,7 +1007,9 @@ def main(argv: list[str]) -> int:
         habits = reminders.due(wall)
         events = calendar_watch.scan(now_dt)
         notes = due_notes(save, now_dt)
-        followups = inbox.wake(wall)
+        awakened = inbox.wake(wall)
+        followups = [key for key in awakened if not key.startswith("repeat:")
+                     or should_notify(inbox.items[key], wall)]
         lines = []
         if followups:
             repeated = sum(key.startswith("repeat:") for key in followups)
@@ -1026,6 +1029,10 @@ def main(argv: list[str]) -> int:
                          f"{len(notes)} 条记事到点，请打开「我的记事」查看")
         if habits:
             lines.append(habits[0][1] if len(habits) == 1 else "起来活动一下，顺便喝杯水吧！")
+        if awakened and not lines:
+            # 休息日只更新旧期的待处理状态，不补发工作日横幅。
+            inbox.persist()
+            update_pending()
         if lines:
             recent.appendleft(f"{now_dt:%m月%d日 %H:%M}\n" + "\n".join(lines))
             message = "\n".join(lines[:4])

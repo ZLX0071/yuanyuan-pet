@@ -6,6 +6,7 @@ from PyQt6.QtWidgets import (QComboBox, QDateEdit, QDialog, QHBoxLayout, QLabel,
                              QLineEdit, QPushButton, QSpinBox, QTimeEdit, QVBoxLayout, QWidget)
 
 from yuanyuan.sense import recurrence
+from .exception_dialog import ExceptionDialog
 from .schedule_dialog import style_calendar
 
 
@@ -13,6 +14,7 @@ class RepeatDialog(QDialog):
     def __init__(self, parent, now, item=None):
         super().__init__(parent)
         self.now = now
+        self.original = item
         self.setWindowTitle("缘缘 · 重复提醒")
         self.setObjectName("sheet")
         self.setStyleSheet("""
@@ -22,7 +24,7 @@ class RepeatDialog(QDialog):
         """)
         root = QVBoxLayout(self)
         root.setContentsMargins(22, 20, 22, 20)
-        root.setSpacing(12)
+        root.setSpacing(9)
         heading = QLabel("编辑重复提醒" if item else "新建重复提醒")
         heading.setObjectName("heading")
         root.addWidget(heading)
@@ -50,8 +52,18 @@ class RepeatDialog(QDialog):
         root.addLayout(fields)
         self.mode = QComboBox()
         self.mode.setAccessibleName("重复周期")
-        self.mode.addItems(["每天", "工作日（周一至周五）", "每周", "自定义"])
-        root.addWidget(self.mode)
+        self.mode.addItems(["每天", "工作日（中国大陆）", "每周", "自定义", "固定周一至周五"])
+        self.exceptions = dict(rule.get("exceptions", {})) if rule else {}
+        self.edit_dates = QPushButton()
+        self.edit_dates.setAutoDefault(False)
+        self.edit_dates.clicked.connect(self.choose_dates)
+        cycle = QHBoxLayout()
+        cycle.addWidget(self.mode, 1)
+        cycle.addWidget(self.edit_dates)
+        root.addLayout(cycle)
+        self.coverage = QLabel("离线日历覆盖 2026–2027 年，其他年份按周一至周五。")
+        self.coverage.setObjectName("hint")
+        root.addWidget(self.coverage)
         self.custom = QWidget()
         interval = QHBoxLayout(self.custom)
         interval.setContentsMargins(0, 0, 0, 0)
@@ -83,13 +95,14 @@ class RepeatDialog(QDialog):
             self.step.setValue(rule["step"])
             self.unit.setCurrentIndex(int(bool(rule["days"])))
             self.mode.setCurrentIndex(3 if rule["step"] != 1 else
-                                      1 if rule["days"] == list(range(5)) else 2 if rule["days"] else 0)
+                                      1 if rule.get("calendar") == "CN" else
+                                      4 if rule["days"] == list(range(5)) else 2 if rule["days"] else 0)
         root.addWidget(QLabel("接下来 3 次 · 本机时间"))
         self.preview = QLabel()
         self.preview.setObjectName("mode")
         self.preview.setMinimumHeight(78)
         root.addWidget(self.preview)
-        root.addWidget(QLabel("保存后重新安排本次和后续提醒。" if item else "到点后可只延后或跳过本次，原周期不变。"))
+        root.addWidget(QLabel("改周期会重新安排，仅改其他日期会保留本次。" if item else "到点后可只延后或跳过本次，原周期不变。"))
         actions = QHBoxLayout()
         actions.addStretch()
         cancel = QPushButton("取消")
@@ -112,6 +125,15 @@ class RepeatDialog(QDialog):
         self.timer.start(1000)
         self.update_preview()
 
+    def choose_dates(self):
+        dialog = ExceptionDialog(self, self.rule, self.now())
+        try:
+            if dialog.exec():
+                self.exceptions = dialog.dates
+                self.update_preview()
+        finally:
+            dialog.deleteLater()
+
     def update_preview(self):
         mode = self.mode.currentIndex()
         weekly = mode == 2 or (mode == 3 and self.unit.currentIndex() == 1)
@@ -120,7 +142,13 @@ class RepeatDialog(QDialog):
         days = [i for i, b in enumerate(self.days) if b.isChecked()] if weekly else []
         start = dt.datetime.combine(self.date.date().toPyDate(), self.time.time().toPyTime())
         self.rule = dict(start=start.isoformat(), step=self.step.value() if mode == 3 else 1,
-                         days=list(range(5)) if mode == 1 else days)
+                         days=list(range(5)) if mode in (1, 4) else days)
+        self.coverage.setVisible(mode == 1)
+        if mode == 1:
+            self.rule["calendar"] = "CN"
+        if self.exceptions:
+            self.rule["exceptions"] = self.exceptions.copy()
+        self.edit_dates.setText(f"例外日期 · {len(self.exceptions)}" if self.exceptions else "例外日期…")
         self.submit.setEnabled(False)
         if weekly and not days:
             self.preview.setText("请至少选择一天。")
@@ -131,10 +159,18 @@ class RepeatDialog(QDialog):
         try:
             stamp = self.now()
             lines = []
-            for _ in range(3):
-                stamp = recurrence.occurrence(self.rule, stamp)
-                when = dt.datetime.fromtimestamp(stamp)
-                lines.append(f"{when:%Y年%m月%d日}   周{recurrence.WEEK[when.weekday()]}    {when:%H:%M}")
+            keep = self.original and recurrence.keep_current(self.original, self.rule, stamp)
+            if keep:
+                stamp = max(stamp, self.original["slot"])
+            for i in range(3):
+                current = i == 0 and keep and self.original["later"] and self.original["at"] > self.now()
+                value = self.original["at"] if current else recurrence.occurrence(self.rule, stamp)
+                stamp = max(stamp, value)
+                when = dt.datetime.fromtimestamp(value)
+                tag = ("本次改期" if current and value != self.original["slot"]
+                       else recurrence.date_label(self.rule, when.date()))
+                suffix = f"   ·   {tag}" if tag and tag != "工作日" else ""
+                lines.append(f"{when:%Y年%m月%d日}   周{recurrence.WEEK[when.weekday()]}    {when:%H:%M}{suffix}")
         except (OverflowError, OSError, ValueError):
             self.preview.setText("日期超出范围，请选择其他起始日期。")
             return

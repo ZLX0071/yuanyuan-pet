@@ -383,6 +383,98 @@ class InboxTests(unittest.TestCase):
         d.undo_button.click()
         self.assertEqual(d.matches[0][0], key)
 
+    def test_mainland_offline_calendar(self):
+        rule = dict(start="2026-01-01T09:00:00", step=1, days=list(range(5)), calendar="CN")
+        holidays = ("0101-0103 0215-0223 0404-0406 0501-0505 0619-0621 0925-0927 1001-1007",
+                    "0101-0103 0205-0213 0403-0405 0501-0505 0609-0609 0915-0915 1001-1007")
+        work = ("0104 0214 0228 0509 0920 1010", "0131 0214 0508 0926 1009")
+        expected = []
+        for year, breaks, extra in zip((2026, 2027), holidays, work):
+            for n in range(365):
+                value = dt.datetime(year, 1, 1, 9) + dt.timedelta(days=n)
+                code = value.strftime("%m%d")
+                off = any(r[:4] <= code <= r[5:] for r in breaks.split())
+                if code in extra.split() or (value.weekday() < 5 and not off):
+                    expected.append(value.timestamp())
+        tick = dt.datetime(2025, 12, 31, 9).timestamp()
+        for stamp in expected:
+            self.assertEqual(recurrence.occurrence(rule, tick), stamp)
+            self.assertEqual(recurrence.occurrence(rule, stamp, previous=True), stamp)
+            tick = stamp
+        self.assertEqual(recurrence.occurrence(rule, tick), dt.datetime(2028, 1, 3, 9).timestamp())
+        self.assertEqual(recurrence.date_label(rule, dt.date(2028, 1, 3)), "仅按星期")
+        for bad in ({"2026-02-29": True}, {"2026-01-02": 1}, {"x": "no"}, [], None):
+            self.assertFalse(recurrence.valid_rule(dict(rule, exceptions=bad)))
+        self.assertFalse(recurrence.valid_rule(dict(rule, calendar="other")))
+
+    def test_custom_dates_legacy_and_regular(self):
+        rule = dict(start="2026-01-01T09:00:00", step=1, days=list(range(5)))
+        self.assertEqual(recurrence.occurrence(rule, self.now), dt.datetime(2026, 1, 2, 9).timestamp())
+        rule.update(calendar="CN", exceptions={"2026-01-03": True, "2026-01-04": False})
+        extra = dt.datetime(2026, 1, 3, 9).timestamp()
+        self.assertEqual(recurrence.occurrence(rule, self.now), extra)
+        self.assertEqual(recurrence.occurrence(rule, extra), dt.datetime(2026, 1, 5, 9).timestamp())
+        self.assertEqual(recurrence.occurrence(rule, extra + 86400, previous=True), extra)
+        every = dict(start=rule["start"], step=3, days=[], exceptions=rule["exceptions"])
+        self.assertEqual(recurrence.occurrence(every, self.now), extra)
+        self.assertEqual(recurrence.occurrence(every, extra), dt.datetime(2026, 1, 7, 9).timestamp())
+        self.assertEqual(recurrence.occurrence(every, extra + 86400, previous=True), extra)
+
+    def test_calendar_edit_and_undo(self):
+        rule = dict(start="2026-01-01T09:00:00", step=1, days=list(range(5)), calendar="CN")
+        key = self.box.change_repeat("新增", self.now, rule=rule, text="测试")
+        first = dt.datetime(2026, 1, 4, 9).timestamp()
+        self.assertEqual(self.box.items[key]["slot"], first)
+        self.box.apply_many([key], True, self.now, target=first + 1800)
+        changed = dict(rule, exceptions={"2026-01-05": False})
+        self.box.change_repeat("修改", self.now, key=key, rule=changed, text="测试")
+        box = self.reload_box()
+        self.assertEqual(box.items[key]["at"], first + 1800)
+        box.change_repeat("跳过", self.now, key=key)
+        self.assertEqual(box.items[key]["at"], dt.datetime(2026, 1, 6, 9).timestamp())
+        self.assertEqual(self.reload_box().undo(), (1, 0))
+        box = self.reload_box()
+        self.assertEqual(box.undo(), (1, 0))
+        self.assertEqual(box.items[key]["rule"], rule)
+        self.assertEqual(box.items[key]["at"], first + 1800)
+        self.assertEqual(box.undo(), (1, 0))
+        self.assertEqual(box.items[key]["at"], first)
+
+    def test_calendar_ui(self):
+        d = self.dialog
+        rule = dict(start="2026-01-01T09:00:00", step=1, days=list(range(5)))
+        key = self.box.change_repeat("新增", self.now, rule=rule, text="旧计划")
+        form = RepeatDialog(d, lambda: self.now, self.box.items[key])
+        self.addCleanup(form.close)
+        self.assertEqual(form.mode.currentIndex(), 4)
+        self.assertNotIn("calendar", form.rule)
+        form.mode.setCurrentIndex(1)
+        self.assertIn("调休补班", form.preview.text())
+        def choose():
+            editor = app.activeModalWidget()
+            editor.calendar.setSelectedDate(dt.date(2026, 1, 4))
+            editor.actions[False].click()
+            editor.calendar.setSelectedDate(dt.date(2026, 1, 2))
+            editor.actions[True].click()
+            editor.actions[None].click()
+            editor.calendar.setSelectedDate(dt.date(2026, 1, 3))
+            editor.actions[True].click()
+            editor.accept()
+        QTimer.singleShot(60, choose)
+        form.edit_dates.click()
+        self.assertEqual(form.rule["exceptions"], {"2026-01-04": False, "2026-01-03": True})
+        self.assertIn("指定提醒", form.preview.text())
+        self.assertNotIn("调休补班", form.preview.text())
+        def cancel():
+            editor = app.activeModalWidget()
+            editor.actions[True].click()
+            editor.reject()
+        QTimer.singleShot(60, cancel)
+        form.edit_dates.click()
+        self.assertEqual(len(form.rule["exceptions"]), 2)
+        form.reject()
+        self.assertEqual(self.reload_box().items[key]["rule"], rule)
+
     def reload_box(self):
         db = Save(self.save.path)
         self.addCleanup(db.close)
