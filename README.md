@@ -31,6 +31,7 @@ Apple Silicon 可运行「缘缘桌宠.app」。默认使用奶油卷毛逐帧�
 | `YUANYUAN_AI_API_KEY` | 设置后优先使用进程配置。留空强制离线，取消设置后恢复本机配置。 |
 | `YUANYUAN_AI_BASE_URL` | 使用环境密钥时必填。填写 HTTPS 的 OpenAI 兼容服务根地址，含版本路径，不含 `/chat/completions`。 |
 | `YUANYUAN_AI_MODEL` | 可选，默认 `deepseek-v4.1-flash`。请核实网关支持的模型标识。 |
+| `YUANYUAN_AI_TRUSTED_HOST` | 可选。企业网关使用 RFC1918 私网时填写与地址精确匹配的小写域名，不含协议、端口或路径。只允许环境密钥和 HTTPS 443，未设置则拒绝内网。 |
 
 该模式不会读取已保存的服务地址或写回密钥。设置页将锁定服务信息。变更环境后重启应用，macOS 从终端运行 `dist/缘缘桌宠.app/Contents/MacOS/YuanyuanPet` 可继承当前环境，Finder 双击不一定继承。已有配置和历史不会自动清空。
 

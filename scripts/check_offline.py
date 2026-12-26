@@ -95,6 +95,36 @@ class Offline(unittest.TestCase):
         with patch.dict("os.environ", {"YUANYUAN_AI_API_KEY": ""}):
             self.assertIsNone(load_ai_config(self.path))
 
+    def test_trusted_gateway(self):
+        host = "gateway.example.invalid"
+        env = {"YUANYUAN_AI_API_KEY": "dummy", "YUANYUAN_AI_TRUSTED_HOST": host,
+               "YUANYUAN_AI_BASE_URL": f"https://{host}/v1"}
+        def dns(ip):
+            return [(0, 0, 0, "", (ip, 443))]
+        with patch.dict("os.environ", env), patch("socket.getaddrinfo") as lookup:
+            for ip in ("10.1.1.4", "192.168.1.1", "172.16.2.4"):
+                lookup.return_value = dns(ip)
+                client = Provider(load_ai_config(self.path))
+                self.open.return_value = io.BytesIO(b'{"choices":[{"message":{"content":"OK"}}]}')
+                self.assertEqual(client.chat([])[0], "OK")
+            for changes in ({"YUANYUAN_AI_TRUSTED_HOST": "other.invalid"},
+                            {"YUANYUAN_AI_TRUSTED_HOST": ""},
+                            {"YUANYUAN_AI_BASE_URL": f"https://{host}:8443/v1"},
+                            {"YUANYUAN_AI_BASE_URL": f"http://{host}/v1"},
+                            {"YUANYUAN_AI_BASE_URL": "https://localhost",
+                             "YUANYUAN_AI_TRUSTED_HOST": "localhost"}):
+                with patch.dict("os.environ", changes), self.assertRaises(AIError):
+                    load_ai_config(self.path)
+            for ip in ("127.0.0.1", "169.254.169.254", "0.0.0.0", "::1", "fd00::1", "100.64.0.1"):
+                lookup.return_value = dns("172.16.1.1") + dns(ip)
+                with self.assertRaises(AIError):
+                    client.chat([])
+        self.path.write_text('{"ai":{"environment":true,"api_key":"dummy",'
+                             '"base_url":"https://gateway.example.invalid/v1"}}')
+        with patch.dict("os.environ", {"YUANYUAN_AI_TRUSTED_HOST": host}), \
+                patch("socket.getaddrinfo", return_value=dns("10.1.1.4")), self.assertRaises(AIError):
+            load_ai_config(self.path)
+
     def test_config(self):
         for data in (b"[]", b'{"ai":1}', b"\xff"):
             self.path.write_bytes(data)

@@ -296,7 +296,7 @@ class SettingsDialog(QDialog):
         def check():
             try:
                 from yuanyuan.ai.provider import Provider
-                cfg = {"base_url": base, "api_key": key, "model": model,
+                cfg = {"base_url": base, "api_key": key, "model": model, "environment": self._env_ai,
                        "max_tokens": 256, "timeout_s": 30}
                 reply, tokens = Provider(cfg).chat([{"role": "user", "content": "回复：OK"}])
                 result = True, f"模型 {model} 回复：{reply[:40]}\n（{tokens} tokens）"

@@ -4,7 +4,7 @@
 {"ai": {"base_url": …, "api_key": …, "model": …, "max_tokens": …, "monthly_token_budget": …}}
 
 安全边界：base_url 只允许 http/https，且解析后的 IP 不得为环回/私网/链路本地/保留地址
-（防 SSRF 指向本机与内网）；禁用重定向；每次请求前重新校验（缓解 DNS rebinding）。
+（企业内网需进程显式指定 HTTPS 主机，仅 RFC1918）；禁用重定向；每次请求前重新校验（缓解 DNS rebinding）。
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import http.client
 import ipaddress
 import json
 import os
+import re
 import socket
 import urllib.error
 import urllib.request
@@ -33,7 +34,12 @@ class AIError(Exception):
     """AI 调用失败，消息直接展示给用户。"""
 
 
-def _validate_url(url: str) -> None:
+_RFC1918 = tuple(ipaddress.ip_network(cidr) for cidr in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+))
+
+
+def _validate_url(url: str, config: dict | None = None) -> None:
     if not isinstance(url, str) or any(c.isspace() or ord(c) < 32 for c in url):
         raise AIError("AI 服务地址格式有误")
     try:
@@ -49,12 +55,27 @@ def _validate_url(url: str) -> None:
     if not host:
         raise AIError("AI 服务地址缺少主机名")
     port = port or (443 if parsed.scheme == "https" else 80)
+    trusted = os.getenv("YUANYUAN_AI_TRUSTED_HOST", "")
+    allow_private = (
+        config is not None and config.get("environment") is True
+        and config.get("api_key") == os.getenv("YUANYUAN_AI_API_KEY", "").strip()
+        and bool(config.get("api_key"))
+        and url == os.getenv("YUANYUAN_AI_BASE_URL", "").strip()
+        and parsed.scheme == "https" and port == 443
+        and host == trusted and parsed.netloc in (host, host + ":443")
+        and host != "localhost" and not host.endswith(".localhost")
+        and re.fullmatch(r"(?:[a-z0-9-]+[.])+[a-z][a-z0-9-]*", host)
+    )
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except (OSError, UnicodeError):
         raise AIError("AI 服务域名解析失败") from None
+    if not infos:
+        raise AIError("AI 服务域名解析失败")
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])
+        if allow_private and any(ip in net for net in _RFC1918):
+            continue
         if not ip.is_global or ip.is_reserved or ip.is_multicast:
             raise AIError(f"AI 服务地址指向内网/保留地址（{ip}），已拒绝")
 
@@ -104,7 +125,7 @@ def _checked_config(cfg: dict) -> dict:
                 raise ValueError
         except (ValueError, TypeError, OverflowError):
             raise AIError("AI 额度、回复长度和超时必须是正整数") from None
-    _validate_url(merged["base_url"])
+    _validate_url(merged["base_url"], merged)
     return merged
 
 
@@ -124,7 +145,7 @@ class Provider:
 
     def chat(self, messages: list[dict]) -> tuple[str, int]:
         """一次对话。返回 (回复文本, total_tokens)。失败抛 AIError（人话）。"""
-        _validate_url(self.cfg["base_url"])  # 每次请求前复检
+        _validate_url(self.cfg["base_url"], self.cfg)  # 每次请求前复检
         body = {
             "model": self.cfg["model"],
             "messages": messages,
