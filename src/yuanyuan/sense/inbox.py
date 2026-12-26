@@ -7,25 +7,31 @@ from copy import deepcopy
 from dataclasses import replace
 from uuid import uuid4
 
-from yuanyuan.ai.notes import pending_notes, reschedule
+from yuanyuan.ai.notes import local_due, pending_notes, reschedule, restore_note_ids
 
-from . import recurrence
+from . import china_calendar, recurrence
+from .calendar_updates import CalendarUpdates, LOG
 from . import reminder_history as journal
 from .reminder_history import valid_time as _valid_time
 
 
 class ReminderInbox:
+    WORK = "work_calendar_v1"
     JOURNAL = "reminder_history_v1"
     KEY = "reminder_inbox"
     HABITS = {"water": "喝杯水", "rest": "起身活动一下"}
 
     def __init__(self, save, reminders, calendar):
         self.save = save
+        restore_note_ids(save)
         self.reminders = reminders
         self.calendar = calendar
         self.items = {}
+        work = save.get(self.WORK)
+        self.work = work if china_calendar.valid(work) else {"years": {}, "exceptions": {}}
         raw = save.get(self.JOURNAL, {})
         self.keep_history = isinstance(raw, dict) and raw.get("keep", True) is True
+        self.updates = CalendarUpdates(save, self.keep_history)
         self.records = journal.load_records(raw.get("records")) if self.keep_history else []
         saved = save.get(self.KEY)
         if not isinstance(saved, dict):
@@ -63,7 +69,7 @@ class ReminderInbox:
         ready = []
         for key, item in self.items.items():
             if key.startswith("repeat:"):
-                updated = recurrence.due(item, now)
+                updated = recurrence.due(item, now, self.work)
                 if updated:
                     self.items[key] = updated
                     ready.append(key)
@@ -88,11 +94,15 @@ class ReminderInbox:
         return {"keep": self.keep_history, "records": [vars(r) for r in records] if self.keep_history else []}
 
     def enable_history(self):
-        self.save.set(self.JOURNAL, {"keep": True, "records": [vars(r) for r in self.records]})
+        self.save.set_many({self.JOURNAL: {"keep": True, "records": [vars(r) for r in self.records]},
+                            LOG: self.updates.events})
+        self.updates.keep = True
         self.keep_history = True
 
     def clear_history(self, keep):
-        self.save.set(self.JOURNAL, {"keep": keep, "records": []})
+        self.save.set_many({self.JOURNAL: {"keep": keep, "records": []}, LOG: []})
+        self.updates.keep = keep
+        self.updates.events = []
         self.keep_history = keep
         self.records = []
 
@@ -116,12 +126,12 @@ class ReminderInbox:
                     rows.append((record.token + "/" + key, kind, title, record.at, False))
         return rows
 
-    def rows(self):
+    def rows(self, *, scheduled=False):
         rows = []
         for key, item in self.items.items():
             rows.append((key, key.partition(":")[0], self._title(key, item), item["at"], bool(item.get("later"))))
         for note in pending_notes(self.save):
-            if not (note.get("awaiting_done") or note.get("snoozed")):
+            if not (scheduled or note.get("awaiting_done") or note.get("snoozed")):
                 continue
             try:
                 stamp = dt.datetime.fromisoformat(note["due"]).timestamp()
@@ -129,6 +139,10 @@ class ReminderInbox:
                 continue
             rows.append(("note:" + note["id"], "note", note["text"], stamp, not note.get("awaiting_done")))
         return sorted(rows, key=lambda row: (row[4], row[3]))
+
+    def upcoming(self):
+        """只看已排期的下一次，不提前触发或改变待处理数量。"""
+        return [row for row in self.rows(scheduled=True) if row[4]]
 
     @contextmanager
     def _edit(self, keys):
@@ -155,9 +169,56 @@ class ReminderInbox:
 
     @staticmethod
     def _states(keys, items, habits, notes):
-        by_id = {"note:" + str(n.get("id")): n for n in notes}
+        by_id = {"note:" + str(n.get("id")): n for n in notes if isinstance(n, dict)}
         return {k: deepcopy(by_id.get(k) if k.startswith("note:") else [items.get(k), habits.get(k)])
                 for k in keys}
+
+    def change_note(self, action, now, original=None, *, text=None, due=None):
+        """记事窗与提醒中心共用事务和撤销栈。只处理用户实际看到的版本。"""
+        creating = action == "新建记事"
+        if creating != (original is None) or action not in ("新建记事", "编辑记事", "完成", "延后", "删除"):
+            raise ValueError("记事操作无效。")
+        note_id = uuid4().hex if creating else original["id"]
+        key = "note:" + note_id
+        with self._edit({key}) as (_, _, notes, changes):
+            found = [i for i, n in enumerate(notes) if isinstance(n, dict) and n.get("id") == note_id]
+            if not creating and (len(found) != 1 or notes[found[0]] != original):
+                raise ValueError("记事已变化，请重新查看。")
+            pos = len(notes) if creating else found[0]
+            value = deepcopy(original)
+            if action in ("新建记事", "编辑记事"):
+                if not isinstance(text, str) or not text.strip() or len(text.strip()) > 500:
+                    raise ValueError("请输入 1 到 500 个字。")
+                if creating:
+                    value = dict(id=note_id, created=dt.datetime.fromtimestamp(now).isoformat(),
+                                 reminded=False, due=None)
+                value["text"] = text.strip()
+                if due != value.get("due"):
+                    if due is not None:
+                        target = local_due({"due": due})
+                        if target is None or target.timestamp() <= now:
+                            raise ValueError("提醒时间已经过去，请重新选择。")
+                    value.update(due=due, reminded=False)
+                    value.pop("awaiting_done", None)
+                    value.pop("snoozed", None)
+                if value == original:
+                    return note_id
+                notes[pos:pos+1] = [value]
+            elif action == "延后":
+                reschedule(value, dt.datetime.fromtimestamp(now + 600))
+                notes[pos] = value
+            else:
+                notes.pop(pos)
+                value = None
+            if action == "删除":
+                records = journal.bounded([r.subset(r.before.keys() - {key}) for r in self.records])
+            else:
+                kind = action if action in ("新建记事", "编辑记事") else ""
+                records = journal.append(self.records, {key: original}, {key: value}, {key: pos},
+                                         action != "完成", now, kind)
+            changes[self.JOURNAL] = self._payload(records)
+        self.records = records
+        return note_id
 
     def change_repeat(self, action, now, *, key=None, text=None, rule=None):
         if action == "新增":
@@ -167,9 +228,9 @@ class ReminderInbox:
         with self._edit({key}) as (items, habits, notes, changes):
             before = self._states({key}, items, habits, notes)
             if action in ("新增", "修改"):
-                items[key] = recurrence.planned(text, deepcopy(rule), now, original=items.get(key))
+                items[key] = recurrence.planned(text, deepcopy(rule), now, original=items.get(key), work=self.work)
             elif action == "跳过":
-                items[key] = recurrence.advance(items[key], now)
+                items[key] = recurrence.advance(items[key], now, self.work)
             elif action == "停止":
                 del items[key]
             else:
@@ -184,14 +245,14 @@ class ReminderInbox:
         # 托盘和记事窗口也可操作尚未到点的提醒，不进入提醒中心的撤销栈。
         self.apply_many([key], later, now, remember=False)
 
-    def apply_many(self, keys, later, now, *, remember=True, target=None):
+    def apply_many(self, keys, later, now, *, remember=True, target=None, scheduled=False):
         """target 为统一的绝对时间。省略时保留原有逐条顺延十分钟的行为。"""
         if target is not None:
             if not later or not _valid_time(target) or int(target) <= now:
                 raise ValueError("改期必须指定未来时间")
             target = int(target)
         keys = set(keys)
-        visible = {row[0]: row for row in self.rows()}
+        visible = {row[0]: row for row in (self.upcoming() if scheduled else self.rows())}
         if remember:
             keys.intersection_update(visible)
             if target is not None:
@@ -201,7 +262,7 @@ class ReminderInbox:
         with self._edit(keys) as (items, habits, notes, changes):
             before = self._states(keys, items, habits, notes)
             positions = {"note:" + str(n.get("id")): i for i, n in enumerate(notes)
-                         if "note:" + str(n.get("id")) in keys}
+                         if isinstance(n, dict) and "note:" + str(n.get("id")) in keys}
             for key in keys:
                 row = visible.get(key)
                 base = max(now, row[3]) if row and row[4] else now
@@ -211,7 +272,7 @@ class ReminderInbox:
                         reschedule(notes[positions[key]], dt.datetime.fromtimestamp(deadline))
                     continue
                 if key.startswith("repeat:") and not later:
-                    items[key] = recurrence.advance(items[key], now)
+                    items[key] = recurrence.advance(items[key], now, self.work)
                     continue
                 if key in habits:
                     if not habits[key]["enabled"]:
@@ -253,10 +314,54 @@ class ReminderInbox:
         self.records = records
         return len(chosen)
 
-    def undo(self):
+    def missing_work_year(self, today):
+        if any(item.get("rule", {}).get("calendar") == "CN" for item in self.items.values()):
+            missing = china_calendar.missing_year(today, self.work)
+            if missing not in self.updates.pending(self.work, today):
+                return missing
+        return None
+
+    def update_work(self, work, now):
+        if not china_calendar.valid(work):
+            raise ValueError("日历数据异常")
+        if self.work == work:
+            return 0
+        work = deepcopy(work)
+        updates = recurrence.calendar_changes(self.items, self.work, work, now)
+        before = {"work": {"work": self.work, "slots": {k: self.items[k]["slot"] for k in updates}}}
+        after = {"work": {"work": work, "slots": {k: v["slot"] for k, v in updates.items()}}}
+        records = journal.append(self.records, before, after, {}, True, now, "日历")
+        self._commit_work(work, updates, records, now)
+        return len(updates)
+
+    def _commit_work(self, work, updates, records, now, undo=False):
+        items = {**self.items, **updates}
+        changes = {self.WORK: work, self.KEY: items, self.JOURNAL: self._payload(records)}
+        self.updates.applied(self.work, work, now, len(updates), undo, changes)
+        self.work, self.items, self.records = work, items, records
+
+    def _undo_work(self, record, now):
+        old, new = record.before["work"], record.after["work"]
+        if self.work != new["work"]:
+            raise ValueError("日历已变化")
+        updates = recurrence.calendar_changes(self.items, self.work, old["work"], now, undo=True)
+        skipped = 0
+        for key, slot in old["slots"].items():
+            item = self.items.get(key)
+            if (item and item["later"] and item["slot"] == item["at"] == new["slots"].get(key)
+                    and slot > now and item["at"] > now):
+                updates[key] = {**item, "slot": slot, "at": slot}
+            else:
+                skipped += 1
+        self._commit_work(old["work"], updates, [r for r in self.records if r is not record], now, undo=True)
+        return 1, skipped
+
+    def undo(self, now=None):
         if not self.history:
             return 0, 0
         record = self.history[-1]
+        if record.action == "日历":
+            return self._undo_work(record, record.at if now is None else now)
         return self._restore([(record, k) for k in record.before], undo=True)
 
     def reopen(self, ids):
@@ -270,7 +375,7 @@ class ReminderInbox:
         restored = {}
         with self._edit(keys) as (items, habits, notes, changes):
             current = self._states(keys, items, habits, notes)
-            indices = {"note:" + str(n.get("id")): i for i, n in enumerate(notes)}
+            indices = {"note:" + str(n.get("id")): i for i, n in enumerate(notes) if isinstance(n, dict)}
             insertions = []
             for record, key in chosen:
                 if key in restored:
@@ -286,14 +391,17 @@ class ReminderInbox:
                 restored[key] = record.token
                 before = deepcopy(record.before[key])
                 if key.startswith("note:"):
-                    if record.later:
+                    if record.action == "新建记事":
+                        notes.pop(indices[key])
+                        continue
+                    if record.later and not record.action:
                         note = current[key]
                         for field in journal.TIMING:
                             note.pop(field, None)
                             if field in before:
                                 note[field] = before[field]
                         before = note
-                    if not undo:
+                    if not undo and local_due(before) is not None:
                         before.update(reminded=True, awaiting_done=True)
                         before.pop("snoozed", None)
                     if key in indices:

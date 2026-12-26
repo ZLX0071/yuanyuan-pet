@@ -22,11 +22,11 @@ def style_calendar(calendar):
 
 
 class ScheduleDialog(QDialog):
-    def __init__(self, parent, rows, now):
+    def __init__(self, parent, rows, now, *, for_note=False, direct=False):
         super().__init__(parent)
         self.now = now
         self.target = None
-        self.setWindowTitle("缘缘 · 改期")
+        self.setWindowTitle("缘缘 · 设置提醒" if for_note else "缘缘 · 改期")
         self.setObjectName("sheet")
         self.setStyleSheet("""
             #sheet QAbstractSpinBox {padding:8px; border:1px solid #dfd1c0; border-radius:9px;}
@@ -38,6 +38,8 @@ class ScheduleDialog(QDialog):
         layout.setContentsMargins(22, 20, 22, 20)
         layout.setSpacing(12)
         title = QLabel("改期" if len(rows) == 1 else f"统一改期 · {len(rows)} 条")
+        if for_note:
+            title.setText("设置记事提醒")
         title.setObjectName("heading")
         layout.addWidget(title)
         if len(rows) == 1:
@@ -54,7 +56,7 @@ class ScheduleDialog(QDialog):
             subtitle = "所选提醒时间不同，确认后将统一到同一时间。"
         else:
             subtitle = "确认后移入「已延后」，到点再提醒。"
-        layout.addWidget(QLabel(subtitle))
+        layout.addWidget(QLabel("选择后返回编辑，保存记事才生效。" if for_note and not direct else subtitle))
         if any(row[1] == "repeat" for row in rows):
             layout.addWidget(QLabel("只改本次。跨过多个周期时，会合并为一次提醒。"))
         shortcuts = QHBoxLayout()
@@ -89,7 +91,7 @@ class ScheduleDialog(QDialog):
         cancel = QPushButton("取消")
         cancel.setAutoDefault(False)
         cancel.clicked.connect(self.reject)
-        self.submit = QPushButton("确认改期")
+        self.submit = QPushButton("选择时间" if for_note and not direct else "确认改期")
         self.submit.setObjectName("primary")
         self.submit.setDefault(True)
         self.submit.clicked.connect(self.accept)

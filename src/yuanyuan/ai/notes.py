@@ -99,13 +99,47 @@ def local_note_reply(save, text: str, now: datetime.datetime | None = None) -> s
 
 # ---- 存储（Save KV；全部本地）----
 
+def _needs_defaults(note):
+    return (isinstance(note, dict)
+            and (isinstance(note.get("text"), str) or local_due(note) is not None)
+            and (not note.get("id") or not note.get("text")))
+
+
+def _with_defaults(note):
+    if not _needs_defaults(note):
+        return note
+    return dict(note, id=note.get("id") or uuid.uuid4().hex, text=note.get("text") or "未命名记事")
+
+
+def restore_note_ids(save):
+    """早期存档可能只有日期。首次装载时补齐字段，在写入锁内重新读取。"""
+    notes = save.get("notes")
+    if isinstance(notes, list) and any(map(_needs_defaults, notes)):
+        with save.edit_list("notes") as changes:
+            changes["notes"] = [_with_defaults(note) for note in changes["notes"]]
+
+
 def add_note(save, note: dict) -> None:
     with save.edit_list("notes") as changes:
-        changes["notes"].append(note)
+        changes["notes"].append(_with_defaults(note))
 
 
 def pending_notes(save) -> list[dict]:
-    return [n for n in (save.get("notes", []) or []) if not n.get("reminded") or n.get("awaiting_done")]
+    notes = save.get("notes", [])
+    if not isinstance(notes, list):
+        return []
+    return [n for n in notes if isinstance(n, dict) and isinstance(n.get("id"), str)
+            and n["id"] and isinstance(n.get("text"), str)
+            and (not n.get("reminded") or n.get("awaiting_done"))]
+
+
+def local_due(note):
+    """旧数据可能包含 UTC、时区偏移、无时间或无效字符串。"""
+    try:
+        value = datetime.datetime.fromisoformat(note.get("due"))
+        return datetime.datetime.fromtimestamp(value.timestamp())
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
 
 
 def due_notes(save, now: datetime.datetime) -> list[dict]:
@@ -134,7 +168,7 @@ def mark_many_reminded(save, ids: set[str], *, keep_pending: bool = False) -> No
     """一次更新同批到期的记事，避免大量积压时重复写整份列表。"""
     with save.edit_list("notes") as changes:
         for n in changes["notes"]:
-            if n.get("id") in ids:
+            if isinstance(n, dict) and isinstance(n.get("id"), str) and n["id"] in ids:
                 n["reminded"] = True
                 n.pop("snoozed", None)
                 n["awaiting_done"] = keep_pending

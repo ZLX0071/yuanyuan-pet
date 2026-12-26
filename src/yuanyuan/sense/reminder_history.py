@@ -8,7 +8,7 @@ import json
 import math
 from uuid import uuid4
 
-from . import recurrence
+from . import china_calendar, recurrence
 
 
 def valid_time(value):
@@ -46,6 +46,24 @@ class Change:
                 and isinstance(self.positions, dict) and isinstance(self.before, dict)
                 and isinstance(self.after, dict) and self.before.keys() == self.after.keys()):
             return False
+        if self.action in ("新建记事", "编辑记事"):
+            if not self.later or len(self.before) != 1:
+                return False
+            key, old = next(iter(self.before.items()))
+            after = self.after[key]
+            if not key.startswith("note:") or not isinstance(after, dict) or not isinstance(after.get("digest"), str):
+                return False
+            if self.action == "新建记事":
+                return old is None
+            return (isinstance(old, dict) and old.get("id") == key[5:]
+                    and isinstance(old.get("text"), str))
+        if self.action == "日历":
+            if not self.later or self.before.keys() != {"work"}:
+                return False
+            return all(isinstance(state, dict) and china_calendar.valid(state.get("work"))
+                       and isinstance(state.get("slots"), dict)
+                       and all(k.startswith("repeat:") and valid_time(t) for k, t in state["slots"].items())
+                       for state in (self.before["work"], self.after["work"]))
         if self.action not in ("", "新增", "修改", "跳过", "停止") or (self.action and not self.later):
             return False
         for key, value in self.before.items():
@@ -68,7 +86,8 @@ class Change:
                     if not isinstance(note, dict):
                         return False
                     try:
-                        dt.datetime.fromisoformat(note.get("due")).timestamp()
+                        if note.get("due") is not None:
+                            dt.datetime.fromisoformat(note["due"]).timestamp()
                     except (TypeError, ValueError, OverflowError, OSError):
                         return False
                     if self.later:
@@ -137,7 +156,9 @@ def load_records(raw):
 
 
 def append(records, before, after, positions, later, now, action=""):
-    if later:
+    if action in ("新建记事", "编辑记事"):
+        after = {key: timing(note) for key, note in after.items()}
+    elif later:
         for key in before:
             if key.startswith("note:"):
                 before[key] = timing(before[key])

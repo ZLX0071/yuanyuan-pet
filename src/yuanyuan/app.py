@@ -638,6 +638,7 @@ def main(argv: list[str]) -> int:
         if silent["on"]:
             toggle_silent()
         bubble.hide()
+        update_pending()
         panel.present()
 
     panel = CompanionPanel(window, evolution, actions, focus)
@@ -860,10 +861,24 @@ def main(argv: list[str]) -> int:
         count = sum(not row[4] for row in inbox.rows())
         window.set_pending(count)
         title = f"提醒中心 · {count} 条待处理" if count else "提醒中心…"
+        missing = inbox.missing_work_year(datetime.datetime.fromtimestamp(focus.now()).date())
+        pending = inbox.updates.visible(inbox.work, focus.now())
+        if pending:
+            title += " · 工作日历有更新"
+        elif missing:
+            title += f" · {missing} 年日历待补充"
         tray_refs["center"].setText(title)
         button = panel.buttons["recent"]
         button.setVisible(True)
-        button.setText(f"提醒 · {count}" if count else "提醒中心")
+        now = focus.now()
+        horizon = focus.end if focus.running else now + (focus.remaining_s(now) if focus.paused else focus.duration)
+        near = sum(now < row[3] <= horizon for row in inbox.upcoming())
+        label = f"提醒 · {count}" if count else "提醒中心"
+        if near and not count:
+            label = f"将到点 · {near}"
+            title += f" · 本轮专注时段内有 {near} 条排期，点此查看"
+        button.setText(label)
+        button.setToolTip(title)
         button.setAccessibleName(title)
         return count
 
@@ -871,18 +886,9 @@ def main(argv: list[str]) -> int:
         inbox.respond(key, later, focus.now())
         update_pending()
 
-    def finish_note(note_id):
-        key = "note:" + note_id
-        if inbox.apply_many([key], False, focus.now()):
-            update_pending()
-        else:
-            act_on_item(key, False)
-
     def open_notes():
-        ctx = {"get_notes": lambda: pending_notes(save),
-               "on_snooze": lambda i: act_on_item("note:" + i, True),
-               "on_done": finish_note,
-               "on_delete": lambda i: act_on_item("note:" + i, False)}
+        ctx = {"get_notes": lambda: pending_notes(save), "inbox": inbox,
+               "now": focus.now, "changed": update_pending, "clear_recent": recent.clear}
         NotesDialog(ctx).exec()
 
     def test_notification():
@@ -902,11 +908,14 @@ def main(argv: list[str]) -> int:
         panel.hide()
         calendar_watch.refresh(focus.now())
         dialog = ReminderDialog(inbox, recent, update_pending, focus.now, test_notification)
+        if not any(not r[4] for r in dialog.previous) and dialog.agenda:
+            dialog.tabs.setCurrentIndex(5)
         if dialog.exec():
             open_notes()
 
     actions["recent"] = open_recent
     tray.messageClicked.connect(open_recent)
+    tray_refs["menu"].aboutToShow.connect(update_pending)
     update_pending()
     actions["notes"] = open_notes
     actions["share_pack"] = share_pack
@@ -1009,7 +1018,7 @@ def main(argv: list[str]) -> int:
         notes = due_notes(save, now_dt)
         awakened = inbox.wake(wall)
         followups = [key for key in awakened if not key.startswith("repeat:")
-                     or should_notify(inbox.items[key], wall)]
+                     or should_notify(inbox.items[key], wall, inbox.work)]
         lines = []
         if followups:
             repeated = sum(key.startswith("repeat:") for key in followups)
@@ -1084,12 +1093,31 @@ def main(argv: list[str]) -> int:
                                         evolution.save_stats(), refresh_tooltip()))
     life_timer.start(60_000 if args.smoke <= 0 else 1_000)
 
+    def check_calendar():
+        if not inbox.updates.state:
+            return
+        wall = focus.now()
+        quiet = (silent["on"] or fullscreen["on"] or focus.running
+                 or in_dnd(dnd_holder["cfg"], datetime.datetime.fromtimestamp(wall)))
+        years = inbox.updates.tick(wall, inbox.work, quiet)
+        if years:
+            update_pending()
+            try:
+                tray.showMessage("缘缘 · 工作日历", "、".join(years) + " 年安排有更新，请到提醒中心预览后确认。",
+                                 QSystemTrayIcon.MessageIcon.Information, 8000)
+            except (OSError, RuntimeError):
+                pass  # 提醒中心仍保留入口。
+
+    calendar_timer = QTimer()
+    calendar_timer.timeout.connect(check_calendar)
+    calendar_timer.start(1000)
     sense_timer = QTimer()
     sense_timer.timeout.connect(sense_tick)
     sense_timer.start(250)
 
     def stop_everything() -> None:
         life_timer.stop()
+        calendar_timer.stop()
         sense_timer.stop()
         panel.timer.stop()
         sm._decision_timer.stop()

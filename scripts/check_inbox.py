@@ -14,12 +14,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QKeySequence
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QPushButton
+from PyQt6.QtWidgets import QApplication, QFileDialog, QPushButton
 from yuanyuan.ai.notes import add_note, mark_many_reminded
 from yuanyuan.engine.reminder_dialog import PAGE_SIZE, ReminderDialog
 from yuanyuan.engine.schedule_dialog import ScheduleDialog
 from yuanyuan.engine.repeat_dialog import RepeatDialog
-from yuanyuan.sense import recurrence
+from yuanyuan.engine.work_calendar_dialog import WorkCalendarDialog
+from yuanyuan.sense import recurrence, china_calendar as china
 from yuanyuan.life.save import Save
 from yuanyuan.sense.calendar import CalendarWatch
 from yuanyuan.sense.inbox import ReminderInbox
@@ -133,6 +134,7 @@ class InboxTests(unittest.TestCase):
 
     def test_keyboard_and_reopen(self):
         d = self.dialog
+        d.raise_()
         d.activateWindow()
         d.tabs.setCurrentIndex(3)
         self.assertTrue(QTest.qWaitForWindowActive(d, 2500))
@@ -474,6 +476,126 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(len(form.rule["exceptions"]), 2)
         form.reject()
         self.assertEqual(self.reload_box().items[key]["rule"], rule)
+
+    def test_calendar_csv_validation_and_export(self):
+        path = self.folder / "year.csv"
+        header = "日期,类型\n"
+        for data in (b"\xff\xfe", b"x" * 65537, b"", header.encode(), b"date,type\n",
+                     *( (header + rows).encode() for rows in (
+                        "2028-02-30,放假", "2028-2-01,放假", "2028-02-01,普通",
+                        "2028-02-01,放假,备注", "2028-02-01,放假\n2028-02-01,补班",
+                        "2028-02-01,放假\n2029-01-01,补班", '2028-02-01,"放假'))):
+            path.write_bytes(data)
+            with self.assertRaises(ValueError):
+                china.read_year(path)
+        path.write_bytes(china.year_csv({"2028-02-29": False, "2028-03-04": True}))
+        self.assertEqual(china.read_year(path), ("2028", {"2028-02-29": False, "2028-03-04": True}))
+        dialog = WorkCalendarDialog(self.dialog, self.box, lambda: self.now)
+        self.addCleanup(dialog.close)
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(path), "")):
+            dialog.export()
+        self.assertEqual(china.read_year(path), ("2026", china.annual(2026)))
+        self.assertNotIn("Review", path.read_text())
+
+    def test_work_precedence_and_undo(self):
+        rule = dict(start="2028-01-03T09:00:00", step=1, days=list(range(5)), calendar="CN")
+        fixed = {k: v for k, v in rule.items() if k != "calendar"}
+        keys = [self.box.change_repeat("新增", self.now, text="事项", rule=r)
+                for r in (rule, fixed, dict(rule, exceptions={"2028-01-03": True}),
+                          dict(rule, exceptions={"2028-01-04": False}))]
+        work = {"years": {"2028": {"2028-01-03": False, "2028-01-04": False}},
+                "exceptions": {"2028-01-04": True}}
+        def days(box):
+            return [dt.datetime.fromtimestamp(box.items[k]["at"]).day for k in keys]
+        self.assertEqual(self.box.update_work(work, self.now), 2)
+        box = self.reload_box()
+        self.assertEqual(days(box), [4, 3, 3, 5])
+        self.assertEqual(box.work, work)
+        self.assertEqual(box.update_work(work, self.now), 0)
+        self.assertEqual(box.history[-1].action, "日历")
+        self.assertEqual(box.undo(self.now), (1, 0))
+        box = self.reload_box()
+        self.assertEqual(days(box), [3] * 4)
+        self.assertEqual(box.work["years"], {})
+        self.assertEqual(box.history[-1].action, "新增")
+
+    def test_calendar_preserve_snooze_pending_skip(self):
+        rule = dict(start="2026-01-01T09:00:00", step=1, days=list(range(5)), calendar="CN")
+        pending, later, skipped, normal = [self.box.change_repeat("新增", self.now, text="事项", rule=rule)
+                                           for _ in range(4)]
+        self.box.items[pending]["later"] = False
+        self.box.apply_many([later], True, self.now, target=self.now + 600)
+        self.box.change_repeat("跳过", self.now, key=skipped)
+        original = self.box.items.copy()
+        changed = {"years": {"2026": {"2026-01-04": True}}, "exceptions": {}}
+        self.assertEqual(self.box.update_work(changed, self.now), 2)
+        self.assertEqual(self.box.items[pending], original[pending])
+        self.assertEqual(self.box.items[later], original[later])
+        self.assertEqual(self.box.items[normal]["slot"], dt.datetime(2026, 1, 2, 9).timestamp())
+        self.assertEqual(self.box.undo(self.now), (1, 0))
+        self.assertEqual(self.box.items, original)
+        self.box.update_work({"years": {}, "exceptions": {"2026-01-08": False}}, self.now)
+        self.assertEqual(self.box.items, original)
+
+    def test_calendar_undo_keeps_skipped_day(self):
+        rule = dict(start="2026-01-01T09:00:00", step=1, days=list(range(5)), calendar="CN")
+        key = self.box.change_repeat("新增", self.now, text="已跳过", rule=rule)
+        self.box.change_repeat("跳过", self.now, key=key)
+        original = self.box.items[key]
+        self.assertEqual(dt.datetime.fromtimestamp(original["at"]).day, 5)
+        self.box.update_work({"years": {}, "exceptions": {"2026-01-04": False}}, self.now)
+        self.assertEqual(self.reload_box().undo(self.now), (1, 0))
+        self.assertEqual(self.reload_box().items[key], original)
+
+    def test_calendar_atomicity_and_private_mode(self):
+        original = self.box.work
+        work = {"years": {}, "exceptions": {"2026-01-04": False}}
+        for bad in (None, {"years": {}}, dict(work, exceptions={"bad": True}),
+                    dict(work, years={"2028": {"2026-01-01": True}})):
+            with self.assertRaises(ValueError):
+                self.box.update_work(bad, self.now)
+        with patch.object(self.save, "set_many", side_effect=sqlite3.OperationalError("full")):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.box.update_work(work, self.now)
+        self.assertEqual(self.box.work, original)
+        self.assertFalse(self.box.history)
+        self.box.update_work(work, self.now)
+        with patch.object(self.save, "set_many", side_effect=sqlite3.OperationalError("busy")):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.box.undo(self.now)
+        self.assertEqual(self.box.work, work)
+        self.assertEqual(self.reload_box().history[-1].action, "日历")
+        self.box.clear_history(False)
+        self.box.update_work(original, self.now)
+        self.assertTrue(self.box.history)
+        self.assertEqual(self.reload_box().work, original)
+        self.assertFalse(self.reload_box().history)
+
+    def test_calendar_import_dialog_range(self):
+        path = self.folder / "year.csv"
+        path.write_bytes(china.year_csv({"2028-01-03": False}))
+        d = WorkCalendarDialog(self.dialog, self.box, lambda: self.now)
+        self.addCleanup(d.close)
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")):
+            d.import_file()
+            path.write_text("错误", encoding="utf-8")
+            d.import_file()
+        self.assertIn("首行", d.status.text())
+        self.assertEqual(d.work["years"]["2028"], {"2028-01-03": False})
+        def select_range():
+            cal = app.activeModalWidget()
+            cal.calendar.setSelectedDate(dt.date(2028, 1, 4))
+            cal.end.setDate(dt.date(2028, 1, 6))
+            cal.actions[False].click()
+            cal.accept()
+        QTimer.singleShot(60, select_range)
+        d.edit_dates()
+        self.assertEqual(len(d.work["exceptions"]), 3)
+        self.assertFalse(self.box.work["exceptions"])
+        d.remove_year()
+        self.assertNotIn("2028", d.work["years"])
+        d.reject()
+        self.assertFalse(self.reload_box().work["exceptions"])
 
     def reload_box(self):
         db = Save(self.save.path)

@@ -11,6 +11,7 @@ from yuanyuan.sense import recurrence
 from .repeat_dialog import RepeatDialog
 from .schedule_dialog import ScheduleDialog
 from .theme import STYLE
+from .work_calendar_dialog import WorkCalendarDialog
 
 
 CATEGORIES = {"note": "记事", "calendar": "日程", "focus": "专注", "water": "喝水", "rest": "久坐", "repeat": "重复"}
@@ -45,6 +46,11 @@ class ReminderDialog(QDialog):
             #sheet QLabel#meta {color:#366859; font-size:12px; font-weight:600;}
             #sheet QLabel#hint {color:#765f51; font-size:13px;}
             #sheet QLabel#title {font-size:16px; font-weight:500;}
+            #sheet QTabBar::tab {padding:8px 8px; margin-right:3px;}
+            #sheet QScrollBar:vertical {background:transparent; width:8px; margin:0;}
+            #sheet QScrollBar::handle:vertical {background:#cfbfae; border-radius:4px; min-height:24px;}
+            #sheet QScrollBar::add-line:vertical, #sheet QScrollBar::sub-line:vertical {height:0;}
+            #sheet QScrollBar::add-page:vertical, #sheet QScrollBar::sub-page:vertical {background:transparent;}
             #sheet QScrollArea > QWidget > QWidget {background:transparent;}
         """)
         self.resize(690, 620)
@@ -59,11 +65,15 @@ class ReminderDialog(QDialog):
         title.addWidget(head, 1)
         self.add_repeat = button("＋ 重复提醒", lambda: self.repeat_action("新增"))
         title.addWidget(self.add_repeat)
+        title.addWidget(button("工作日历", self.manage_work))
         title.addWidget(button("历史与隐私", self.manage))
         self.undo_button = button("撤销", self.undo)
         self.undo_button.setObjectName("undo")
         title.addWidget(self.undo_button)
         layout.addLayout(title)
+        self.coverage = button("", lambda: self.manage_work(preview=True))
+        self.coverage.setObjectName("undo")
+        layout.addWidget(self.coverage)
         self.filters = QWidget()
         find = QHBoxLayout(self.filters)
         find.setContentsMargins(0, 0, 0, 0)
@@ -98,7 +108,11 @@ class ReminderDialog(QDialog):
         repeats = QScrollArea()
         repeats.setWidgetResizable(True)
         self.tabs.addTab(repeats, "重复")
-        self.lists.extend([None, repeats])
+        agenda = QScrollArea()
+        agenda.setWidgetResizable(True)
+        self.tabs.addTab(agenda, "接下来")
+        self.lists.extend([None, repeats, agenda])
+        self.agenda = []
         layout.addWidget(self.tabs)
         self.toolbar = QWidget()
         bar = QHBoxLayout(self.toolbar)
@@ -153,6 +167,8 @@ class ReminderDialog(QDialog):
         self.refresh()
         if self.previous and all(r[4] for r in self.previous):
             self.tabs.setCurrentIndex(1 if any(self.is_delayed(r) for r in self.previous) else 4)
+        elif not self.previous and self.agenda:
+            self.tabs.setCurrentIndex(5)
         timer = QTimer(self)
         timer.timeout.connect(self.refresh)
         timer.start(1000)
@@ -171,11 +187,13 @@ class ReminderDialog(QDialog):
         return row[4] and (row[1] != "repeat" or self.inbox.items[row[0]]["slot"] != row[3])
 
     def filter_changed(self):
-        if self.tabs.currentIndex() == 4:
+        if self.tabs.currentIndex() == 5:
+            self.hint.setText("按时间排列定时记事、重复计划的下一次和已延后事项。")
+        elif self.tabs.currentIndex() == 4:
             self.hint.setText("改期和跳过只影响本次。编辑会重新安排整个周期。")
         elif self.tabs.currentIndex() == 2:
             scope = "本机保存" if self.inbox.keep_history else "仅本次运行"
-            self.hint.setText(f"{scope}最近 30 批。恢复后会回到待处理。")
+            self.hint.setText(f"{scope}最近 30 批。未定时记事恢复到「我的记事」。")
         else:
             self.hint.setText("切换筛选或翻页会清空勾选。")
         self.page = 0
@@ -236,10 +254,21 @@ class ReminderDialog(QDialog):
         if self.log.toPlainText() != content:
             self.log.setPlainText(content)
         rows = self.inbox.rows()
+        missing = self.inbox.missing_work_year(dt.datetime.fromtimestamp(self.now()).date())
+        updates = self.inbox.updates.visible(self.inbox.work, self.now())
+        self.coverage.setVisible(bool(missing or updates))
+        if updates:
+            self.coverage.setText("、".join(updates) + " 年工作日历有更新  ·  查看变更预览")
+        elif missing:
+            self.coverage.setText(f"{missing} 年工作日历尚未收录，暂按周一至周五提醒  ·  查看更新")
         index = self.tabs.currentIndex()
         records = self.inbox.records
-        if not reset and self.previous == rows and self.last_records is records:
+        agenda = self.inbox.upcoming()
+        stamp = int(self.now() // 60) if index == 5 else None
+        if (not reset and self.previous == rows and self.last_records is records
+                and self.agenda == agenda and self.agenda_stamp == stamp):
             return
+        self.agenda, self.agenda_stamp = agenda, stamp
         self.last_records = records
         old = {row[0]: row for row in self.matches}
         self.previous = rows
@@ -248,7 +277,10 @@ class ReminderDialog(QDialog):
         if history:
             change = history[-1]
             verb = change.action or ("改期" if change.later else "完成")
-            self.undo_button.setText(f"撤销{verb} · {len(change.before)} 条")
+            caption = "撤销日历更新" if verb == "日历" else f"撤销{verb}"
+            if verb != "日历" and not verb.endswith("记事"):
+                caption += f" · {len(change.before)} 条"
+            self.undo_button.setText(caption)
         scope = "退出后保留" if self.inbox.keep_history else "仅本次运行"
         self.undo_button.setToolTip(f"可逐次撤销最近 10 次提醒操作，{scope}")
         total = sum(len(r.before) for r in records if not r.later)
@@ -257,8 +289,8 @@ class ReminderDialog(QDialog):
         self.toolbar.setVisible(index < 3)
         self.pager.hide()
         groups = {0: [r for r in rows if not r[4]], 1: [r for r in rows if self.is_delayed(r)],
-                  4: [r for r in rows if r[1] == "repeat"]}
-        for i, name in ((0, "待处理"), (1, "已延后"), (4, "重复")):
+                  4: [r for r in rows if r[1] == "repeat"], 5: agenda}
+        for i, name in ((0, "待处理"), (1, "已延后"), (4, "重复"), (5, "接下来")):
             self.tabs.setTabText(i, f"{name}  {len(groups[i])}")
         if index == 3:
             return
@@ -293,6 +325,8 @@ class ReminderDialog(QDialog):
         self.checks = {}
         if not self.matches:
             empty = "没有延后的提醒" if index else "都处理好啦，歇一会儿吧。"
+            if index == 5:
+                empty = "暂无排期。到「我的记事」设置时间，或添加重复提醒。"
             if index == 4:
                 empty = "点上方「＋ 重复提醒」，安排每天或每周的事项。"
             if index == 2:
@@ -318,7 +352,7 @@ class ReminderDialog(QDialog):
         self.checks[key] = check
         check.clicked.connect(lambda checked: self.choose(key, checked))
         row.addWidget(check)
-        check.setVisible(self.tabs.currentIndex() != 4)
+        check.setVisible(self.tabs.currentIndex() not in (4, 5))
         details = QVBoxLayout()
         category = CATEGORIES[kind]
         when = dt.datetime.fromtimestamp(at)
@@ -332,10 +366,18 @@ class ReminderDialog(QDialog):
             item = self.inbox.items[key]
             state = "待处理" if not later else "本次改期" if at != item["slot"] else "下次"
             date = when.strftime("%Y/%m/%d" if when.year != dt.datetime.fromtimestamp(self.now()).year else "%m月%d日")
-            tag = recurrence.date_label(item["rule"], when.date()) if at == item["slot"] else ""
+            tag = recurrence.date_label(item["rule"], when.date(), self.inbox.work) if at == item["slot"] else ""
             suffix = f" · {tag}" if tag and tag != "工作日" else ""
             meta.setText(f"{recurrence.describe(item['rule'])}{suffix}\n{state}  {date} {when:%H:%M}")
             meta.setWordWrap(True)
+        agenda = self.tabs.currentIndex() == 5
+        if agenda:
+            now = self.now()
+            gap = (when.date() - dt.date.fromtimestamp(now)).days
+            day = {0: "今天", 1: "明天"}.get(gap, when.strftime("%Y-%m-%d"))
+            state = "已到点 · 等待通知" if at <= now else f"{day} {when:%H:%M}"
+            detail = recurrence.describe(self.inbox.items[key]["rule"]) if kind == "repeat" else category
+            meta.setText(f"{state}    ·    {detail}")
         meta.setObjectName("meta")
         details.addWidget(meta)
         text = QLabel(title)
@@ -346,6 +388,13 @@ class ReminderDialog(QDialog):
         text.setMinimumHeight(text.heightForWidth(235))
         details.addWidget(text)
         row.addLayout(details, 1)
+        if agenda:
+            plan = QPushButton("本次改期" if kind == "repeat" else "改期…")
+            plan.setAutoDefault(False)
+            plan.setAccessibleName(f"改期，{title}")
+            plan.clicked.connect(lambda: self.schedule({key}))
+            row.addWidget(plan)
+            return card
         if kind == "repeat" and not archive:
             def add_action(caption, callback, primary=False):
                 b = QPushButton(caption)
@@ -462,7 +511,8 @@ class ReminderDialog(QDialog):
             self.handle_completed(keys, remove=later)
             return
         try:
-            n = self.inbox.apply_many(keys, later, self.now(), target=target)
+            n = self.inbox.apply_many(keys, later, self.now(), target=target,
+                                      scheduled=self.tabs.currentIndex() == 5)
         except (sqlite3.Error, ValueError, OSError):
             self.hint.setText("未能保存，原提醒仍在。请稍后重试。")
             return
@@ -485,6 +535,18 @@ class ReminderDialog(QDialog):
         return QMessageBox.question(self, "缘缘 · 提醒中心", text,
                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                                     QMessageBox.StandardButton.Cancel) == QMessageBox.StandardButton.Yes
+
+    def manage_work(self, preview=False):
+        dialog = WorkCalendarDialog(self, self.inbox, self.now)
+        if preview:
+            dialog.preview_updates()
+        try:
+            if dialog.exec():
+                self.on_change()
+                self.filter_changed()
+                self.hint.setText(f"工作日历已保存，{dialog.count} 条计划调整了下次时间。")
+        finally:
+            dialog.deleteLater()
 
     def manage(self):
         box = QMessageBox(self)
@@ -516,7 +578,7 @@ class ReminderDialog(QDialog):
             self.hint.setText("已开启本地历史，退出后仍可撤销。")
             self.refresh(reset=True)
             return
-        if not self.confirm("清空所有完成历史、撤销记录和最近通知摘要？待处理和已延后不受影响。此操作无法撤销。"):
+        if not self.confirm("清空所有完成历史、撤销记录、日历检查与更新历史和最近通知摘要？待处理和已延后不受影响。此操作无法撤销。"):
             return
         try:
             self.inbox.clear_history(keep)
@@ -538,7 +600,9 @@ class ReminderDialog(QDialog):
                 message = f"已清除 {n} 条完成记录。"
             else:
                 n, skipped = self.inbox.reopen(keys)
-                message = f"已恢复 {n} 条到待处理。"
+                message = f"已恢复 {n} 条。"
+                if any("/note:" in k for k in keys):
+                    message += "未定时记事请到「我的记事」查看。"
                 if skipped:
                     message += f"另有 {skipped} 条重复或已停用，保留在历史中。"
                 if n:
@@ -556,7 +620,7 @@ class ReminderDialog(QDialog):
         action = self.inbox.history[-1].action
         affected = set(self.inbox.history[-1].before)
         try:
-            restored, skipped = self.inbox.undo()
+            restored, skipped = self.inbox.undo(self.now())
         except (sqlite3.Error, ValueError, OSError):
             self.hint.setText("撤销未能保存，请重试。")
             return

@@ -5,7 +5,7 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import (QComboBox, QDateEdit, QDialog, QHBoxLayout, QLabel,
                              QLineEdit, QPushButton, QSpinBox, QTimeEdit, QVBoxLayout, QWidget)
 
-from yuanyuan.sense import recurrence
+from yuanyuan.sense import china_calendar, recurrence
 from .exception_dialog import ExceptionDialog
 from .schedule_dialog import style_calendar
 
@@ -15,6 +15,7 @@ class RepeatDialog(QDialog):
         super().__init__(parent)
         self.now = now
         self.original = item
+        self.work = parent.inbox.work
         self.setWindowTitle("缘缘 · 重复提醒")
         self.setObjectName("sheet")
         self.setStyleSheet("""
@@ -61,7 +62,9 @@ class RepeatDialog(QDialog):
         cycle.addWidget(self.mode, 1)
         cycle.addWidget(self.edit_dates)
         root.addLayout(cycle)
-        self.coverage = QLabel("离线日历覆盖 2026–2027 年，其他年份按周一至周五。")
+        years = sorted(set(map(str, china_calendar.YEARS)) | self.work["years"].keys())
+        self.coverage = QLabel("日历覆盖 " + "、".join(years) + " 年。未收录年份按周一至周五。")
+        self.coverage.setWordWrap(True)
         self.coverage.setObjectName("hint")
         root.addWidget(self.coverage)
         self.custom = QWidget()
@@ -126,7 +129,7 @@ class RepeatDialog(QDialog):
         self.update_preview()
 
     def choose_dates(self):
-        dialog = ExceptionDialog(self, self.rule, self.now())
+        dialog = ExceptionDialog(self, self.rule, self.now(), work=self.work)
         try:
             if dialog.exec():
                 self.exceptions = dialog.dates
@@ -164,11 +167,11 @@ class RepeatDialog(QDialog):
                 stamp = max(stamp, self.original["slot"])
             for i in range(3):
                 current = i == 0 and keep and self.original["later"] and self.original["at"] > self.now()
-                value = self.original["at"] if current else recurrence.occurrence(self.rule, stamp)
+                value = self.original["at"] if current else recurrence.occurrence(self.rule, stamp, work=self.work)
                 stamp = max(stamp, value)
                 when = dt.datetime.fromtimestamp(value)
                 tag = ("本次改期" if current and value != self.original["slot"]
-                       else recurrence.date_label(self.rule, when.date()))
+                       else recurrence.date_label(self.rule, when.date(), self.work))
                 suffix = f"   ·   {tag}" if tag and tag != "工作日" else ""
                 lines.append(f"{when:%Y年%m月%d日}   周{recurrence.WEEK[when.weekday()]}    {when:%H:%M}{suffix}")
         except (OverflowError, OSError, ValueError):

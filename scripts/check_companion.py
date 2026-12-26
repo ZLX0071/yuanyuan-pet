@@ -22,6 +22,8 @@ def find(cls):
 def check():
     panel = find(yy.CompanionPanel)
     pet = panel.window
+    # 本套通过面板发出动作，原生鼠标拖动会中断回窝。只隔离测试宠物的指针输入。
+    pet.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
     life = panel.life
     tray = QApplication.instance().findChild(QSystemTrayIcon)
     menu = tray.contextMenu()
@@ -37,6 +39,10 @@ def check():
     assert "检查 <测试> &amp;" in chat.view.toPlainText()
     assert yy.pending_notes(life.save)[0]["due"]
     assert not life.save.get("chat_history")
+    pet.actions["panel"]()
+    assert "将到点" in panel.buttons["recent"].text()
+    assert "检查" not in panel.buttons["recent"].toolTip()
+    panel.hide()
     chat.hide()
     switch = next(a.menu() for a in menu.actions() if "切换宠物" in a.text())
     switch.aboutToShow.emit()

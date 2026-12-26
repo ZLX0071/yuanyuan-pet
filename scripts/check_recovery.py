@@ -15,7 +15,9 @@ STEPS = {"start": 0, "pause": 5, "wake": 10, "deliver": 46, "repeat": 47, "expir
          "reschedule": 84, "before_due": 85, "due": 87, "after_due": 88,
          "series": 89, "series_due": 90, "series_undo": 91}
 for phase, day in (("cn_setup", "2025-12-31 08:59"), ("cn_holiday", "2026-01-01 10:00"),
-                   ("cn_makeup", "2026-01-04 09:00"), ("cn_undo", "2026-01-04 09:01")):
+                   ("cn_makeup", "2026-01-04 09:00"), ("cn_undo", "2026-01-04 09:01"),
+                   ("cn_import", "2026-01-04 09:02"), ("cn_update", "2026-01-04 09:03"),
+                   ("cn_global", "2026-01-04 09:04"), ("cn_restore", "2026-01-04 09:05")):
     STEPS[phase] = (dt.datetime.fromisoformat(day).timestamp() - BASE) / 60
 
 
@@ -52,6 +54,33 @@ def child(step):
                         box.change_repeat("新增", now, text="离线工作日",
                                           rule=dict(start="2025-12-31T09:00:00", step=1,
                                                     days=list(range(5)), calendar="CN"))
+                        return 0
+                    if step in ("cn_import", "cn_update", "cn_global", "cn_restore"):
+                        from PyQt6.QtWidgets import QFileDialog
+                        from yuanyuan.engine.work_calendar_dialog import WorkCalendarDialog
+                        def current_day():
+                            return dt.datetime.fromtimestamp(box.rows()[0][3]).day
+                        if step == "cn_import":
+                            path = yy.PROJ_ROOT / "年度测试.csv"
+                            path.write_text("日期,类型\n2026-01-05,放假\n2026-01-10,补班\n", encoding="utf-8")
+                            editor = WorkCalendarDialog(dialog, box, lambda: now)
+                            with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")):
+                                editor.import_file()
+                            assert current_day() == 5
+                            editor.submit.click()
+                            assert current_day() == 6
+                        elif step == "cn_update":
+                            assert current_day() == 6
+                            box.update_work(dict(box.work, exceptions={"2026-01-06": False}), now)
+                            assert current_day() == 7
+                        elif step == "cn_global":
+                            assert current_day() == 7
+                            dialog.undo_button.click()
+                            assert current_day() == 6
+                        else:
+                            assert current_day() == 6
+                            dialog.undo_button.click()
+                            assert current_day() == 5 and not box.work["years"]
                         return 0
                     assert panel.window.badge.text() == "1" or step == "cn_undo"
                     [row] = box.rows()
