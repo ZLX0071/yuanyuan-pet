@@ -3,6 +3,7 @@
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -16,6 +17,66 @@ from yuanyuan.sense.reminders import ReminderScheduler, in_dnd
 
 
 class TimerChecks(unittest.TestCase):
+    def test_quiet_calendar_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            db = Save(folder / "test.db")
+            self.addCleanup(db.close)
+            start = datetime(2026, 3, 1, 9)
+            (folder / "quiet.ics").write_text("".join(
+                f"BEGIN:VEVENT\nUID:{i}\nSUMMARY:私密{i}\nDTSTART:{stamp}\nEND:VEVENT\n"
+                for i, stamp in enumerate(("20260227T100000", "20260301T091000",
+                                            "20260301T094000", "20260301T100000"))), encoding="utf-8")
+            watch = CalendarWatch(folder, save=db)
+            self.assertEqual(len(watch.scan(start)), 1)
+            watch.delivered()
+            watch.defer(start.timestamp())
+            watch.defer((start + timedelta(hours=1)).timestamp())
+            watch = CalendarWatch(folder, save=db)
+            end = start + timedelta(hours=3)
+            watch.refresh(end.timestamp())
+            self.assertEqual([t for t, _ in watch.scan(end)], ["私密2", "私密3"])
+            watch.delivered()
+            self.assertNotIn("私密", str(db.get("calendar_seen")))
+            self.assertFalse(db.get("calendar_quiet_since"))
+            self.assertFalse(CalendarWatch(folder, save=db).scan(end))
+            db.set("calendar_quiet_since", "invalid")
+            self.assertFalse(CalendarWatch(folder, save=db).scan(end))
+
+    def test_batch_write_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            db = Save(folder / "test.db")
+            try:
+                end = datetime(2026, 3, 4, 12)
+                wall = end.timestamp()
+                (folder / "test.ics").write_text(
+                    "BEGIN:VEVENT\nUID:x\nSUMMARY:私密日历\nDTSTART:20260304T100000\nEND:VEVENT",
+                    encoding="utf-8")
+                notes = [dict(id="a", text="测试", due="2026-03-04 10:00", reminded=False)]
+                notice = {"deadline": wall - 60, "count": 1}
+                db.set_many({"notes": notes, "focus_notice": notice})
+                watch = CalendarWatch(folder, save=db)
+                watch.defer(wall - 26 * 3600)
+                timers = ReminderScheduler(None, wall - 3000)
+                box = ReminderInbox(db, timers, watch)
+                self.assertTrue(watch.scan(end))
+                with patch.object(db, "set_many", side_effect=OSError("磁盘满")), self.assertRaises(OSError):
+                    box.collect_due(wall, notice, timers.due(wall), notes)
+                self.assertEqual(box.rows(), [])
+                self.assertEqual(db.get("notes"), notes)
+                self.assertEqual(db.get("focus_notice"), notice)
+                self.assertTrue(watch.scan(end))
+                self.assertTrue(timers.due(wall))
+                box.collect_due(wall, notice, timers.due(wall), notes)
+                self.assertEqual(len(box.rows()), 4)
+                self.assertFalse(db.get("focus_notice"))
+                self.assertFalse(watch.scan(end))
+                self.assertFalse(timers.due(wall))
+                self.assertFalse(CalendarWatch(folder, save=db).scan(end))
+            finally:
+                db.close()
+
     def test_focus(self):
         timer = FocusTimer(2)
         timer.start(100)

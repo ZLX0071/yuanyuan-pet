@@ -1,4 +1,4 @@
-"""只读 ICS 日历接入（M4.5-F-C + P2-2）：data/*.ics，开始前 15 分钟提醒一次，错过后最多补发 30 分钟内的事件。
+"""只读 ICS 日历接入（M4.5-F-C + P2-2）：data/*.ics，开始前 15 分钟提醒一次，普通启动回看 30 分钟，静默恢复最多回看 24 小时。
 
 支持浮动本地时间与 Z(UTC)；全天事件不提醒；RRULE 支持 FREQ=DAILY/WEEKLY
 （可含 COUNT、UNTIL、INTERVAL 与 BYDAY，BYDAY 仅在 WEEKLY 下生效），每次 occurrence 只报一次。
@@ -125,6 +125,8 @@ class CalendarWatch:
         self._seen = save.get("calendar_seen", {}) if save is not None else {}
         if not isinstance(self._seen, dict):
             self._seen = {}
+        since = save.get("calendar_quiet_since") if save is not None else None
+        self.quiet_since = since if type(since) in (int, float) and 0 < since < 253402300800 else None
         self._grace = datetime.timedelta(minutes=30)
         self._last_scan = -1e18
         self.batch = []
@@ -138,11 +140,19 @@ class CalendarWatch:
     def title(self, ref):
         return self._titles.get(ref.split(":")[0])
 
+    def defer(self, stamp):
+        """静默期间只记首次时间，不缓存日程内容。"""
+        if self.quiet_since is not None and self.quiet_since <= stamp:
+            return
+        if self._save is not None:
+            self._save.set("calendar_quiet_since", stamp)
+        self.quiet_since = stamp
+
     def refresh(self, stamp: float):
         """读取日历标题时不消费尚未推送的事件。"""
         if stamp - self._last_scan >= self.rescan_s or stamp < self._last_scan:
             self._seen = {k: t for k, t in self._seen.items()
-                          if type(t) in (float, int) and t >= stamp - self._grace.total_seconds()}
+                          if type(t) in (float, int) and t >= stamp - 86400}
             self._last_scan = stamp
             self._events = []
             for f in self.data_dir.glob("*.ics"):
@@ -156,6 +166,12 @@ class CalendarWatch:
         """返回新进入提醒窗口的事件 (summary, start)；每个事件只报一次。"""
         self.batch = []
         earliest = now - self._grace
+        if self.quiet_since is not None:
+            start = min(now.timestamp(), self.quiet_since)
+            earliest = datetime.datetime.fromtimestamp(max(now.timestamp() - 86400,
+                                                            start - self._grace.total_seconds()))
+            # 用户可能在静默期间取消了日程。恢复时重新读取文件。
+            self._last_scan = -1e18
         self.refresh(now.timestamp())
         out: list[tuple[str, datetime.datetime]] = []
         for ev in self._events:
@@ -179,6 +195,15 @@ class CalendarWatch:
                     out.append((summary, occ))
         return sorted(out, key=lambda pair: pair[1])
 
+    def delivery_fields(self):
+        return {"calendar_seen": self._seen, "calendar_quiet_since": None}
+
+    def rollback_batch(self):
+        for ref, _ in self.batch:
+            self._seen.pop(ref.split(":")[-1], None)
+        self.batch = []
+
     def delivered(self):
         if self._save is not None:
-            self._save.set("calendar_seen", self._seen)
+            self._save.set_many(self.delivery_fields())
+        self.quiet_since = None

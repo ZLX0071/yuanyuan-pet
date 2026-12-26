@@ -14,6 +14,7 @@ BASE = dt.datetime(2026, 1, 1, 23, 20).timestamp()
 STEPS = {"start": 0, "pause": 5, "wake": 10, "deliver": 46, "repeat": 47, "expired": 80, "final": 81, "history": 82, "reopened": 83,
          "reschedule": 84, "before_due": 85, "due": 87, "after_due": 88,
          "series": 89, "series_due": 90, "series_undo": 91}
+STEPS.update(quiet_start=640, quiet_release=820, quiet_again=821)
 for phase, day in (("cn_setup", "2025-12-31 08:59"), ("cn_holiday", "2026-01-01 10:00"),
                    ("cn_makeup", "2026-01-04 09:00"), ("cn_undo", "2026-01-04 09:01"),
                    ("cn_import", "2026-01-04 09:02"), ("cn_update", "2026-01-04 09:03"),
@@ -45,7 +46,51 @@ def child(step):
                 button = next(b for b in label.parentWidget().findChildren(QPushButton) if b.text() == caption)
                 button.click()
 
-            if step.startswith("cn_"):
+            if step == "quiet_start":
+                actions["toggle_silent"]()
+                actions["reminder"]("water", False)
+                actions["reminder"]("rest", False)
+                (yy.PROJ_ROOT / "data" / "quiet.ics").write_text(
+                    "BEGIN:VEVENT\nUID:quiet\nSUMMARY:内部会议\nDTSTART:20260102T103000\nEND:VEVENT", encoding="utf-8")
+                for i in range(12):
+                    yy.add_note(save, dict(id=f"q{i}", text=f"敏感事项{i}",
+                                          due="2026-01-02 10:25", reminded=False))
+                QTest.qWait(450)
+                assert save.get("calendar_quiet_since") == now
+                now += 7200
+                QTest.qWait(400)
+                assert not any(n.get("reminded") for n in save.get("notes"))
+            elif step in ("quiet_release", "quiet_again"):
+                assert panel.window.badge.text() == "13", panel.window.badge.text()
+                assert not save.get("calendar_quiet_since")
+                assert "内部会议" not in str(save.get("reminder_inbox"))
+                if step == "quiet_release":
+                    assert notify.call_count == 1 and "恢复提醒" in notify.call_args.args[1]
+                    def retry(dialog):
+                        assert "未能发出" in dialog.hint.text()
+                        dialog.show()
+                        QTest.qWait(40)
+                        assert dialog.resend.isVisible() and dialog.resend.isEnabled()
+                        notify.side_effect = None
+                        actions["toggle_silent"]()
+                        dialog.resend.click()
+                        assert "解除后" in dialog.hint.text() and notify.call_count == 1
+                        actions["toggle_silent"]()
+                        dialog.resend.click()
+                        assert "已请求" in dialog.hint.text() and notify.call_count == 2
+                        assert len(dialog.previous) == 13
+                        dialog.select_page.click()
+                        dialog.done.click()
+                        assert not dialog.resend.isEnabled()
+                        dialog.undo_button.click()
+                        assert dialog.resend.isEnabled()
+                        return 0
+                    with patch.object(QDialog, "exec", retry):
+                        actions["recent"]()
+                    QTest.qWait(600)
+                    assert all("13 条" in c.args[1] for c in notify.call_args_list)
+                    assert all(text not in str(notify.call_args_list) for text in ("内部会议", "敏感事项"))
+            elif step.startswith("cn_"):
                 def inspect_cn(dialog):
                     box = dialog.inbox
                     if step == "cn_setup":
@@ -129,10 +174,7 @@ def child(step):
                 assert save.get("notes")[0]["awaiting_done"]
                 assert "复盘" not in str(save.get("calendar_seen"))
                 message = notify.call_args.args[1]
-                if sys.platform in ("darwin", "win32"):
-                    assert "离线记事" not in message and "复盘" not in message
-                else:
-                    assert all(word in message for word in ("专注", "已开始", "复盘", "离线记事", "水")), message
+                assert "离线记事" not in message and "复盘" not in message and "4 条" in message
                 assert panel.window.badge.isVisible() and panel.window.badge.text() == "4"
                 inspected = []
 
@@ -263,7 +305,7 @@ def child(step):
                     with patch.object(QDialog, "exec", clear):
                         actions["recent"]()
                 assert save.get("pomodoro_20260101") == 1
-            assert notify.call_count == int(step in ("deliver", "expired", "due", "series_due", "cn_makeup")), notify.call_args_list
+            assert notify.call_count == (2 if step == "quiet_release" else int(step in ("deliver", "expired", "due", "series_due", "cn_makeup"))), notify.call_args_list
             complete.append(True)
         except BaseException:
             errors.append(traceback.format_exc())
@@ -271,7 +313,7 @@ def child(step):
             QApplication.quit()
 
     def run(self):
-        QTimer.singleShot(10 if step in ("start", "pause", "wake", "history", "reopened") else 600, exercise)
+        QTimer.singleShot(10 if step in ("quiet_start", "start", "pause", "wake", "history", "reopened") else 600, exercise)
         QTimer.singleShot(8000, self.quit)
         return original()
 
@@ -282,7 +324,7 @@ def child(step):
             patch("urllib.request.OpenerDirector.open", side_effect=AssertionError("禁止联网")), \
             patch.object(QApplication, "exec", run):
         # deliver 模拟系统接受但用户没看到，expired 模拟通知请求显式失败。
-        if step == "expired":
+        if step in ("expired", "quiet_release"):
             notify.side_effect = PermissionError("测试通知权限不足")
         code = yy.main([])
     if code or errors or not complete:
@@ -303,6 +345,8 @@ if __name__ == "__main__":
             if k.startswith("YUANYUAN_AI_"):
                 del env[k]
         for name in STEPS:
+            if name == "quiet_start":
+                env["YUANYUAN_PROFILE"] = str(Path(tmp, "quiet"))
             if name == "cn_setup":
                 env["YUANYUAN_PROFILE"] = str(Path(tmp, "cn"))
             result = subprocess.run([sys.executable, __file__, name], env=env, capture_output=True, timeout=30)
@@ -310,4 +354,6 @@ if __name__ == "__main__":
                 sys.stderr.buffer.write(result.stdout + result.stderr)
                 raise SystemExit(f"{name} 未通过")
             print(f"✓ {name}", flush=True)
-        assert not any("Traceback" in f.read_text(encoding="utf-8") for f in Path(tmp).rglob("*.log"))
+        for f in Path(tmp).rglob("*.log"):
+            log = f.read_text(encoding="utf-8")
+            assert not any(t in log for t in ("Traceback", "内部会议", "敏感事项"))

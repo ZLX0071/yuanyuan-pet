@@ -26,7 +26,7 @@ def button(label, action):
 
 
 class ReminderDialog(QDialog):
-    def __init__(self, inbox, recent, on_change, now, test_notification=None):
+    def __init__(self, inbox, recent, on_change, now, test_notification=None, *, resend_summary=None):
         super().__init__()
         self.inbox, self.recent, self.on_change, self.now = inbox, recent, on_change, now
         self.selected = set()
@@ -149,6 +149,13 @@ class ReminderDialog(QDialog):
         self.hint.setObjectName("hint")
         self.hint.setWordWrap(True)
         foot.addWidget(self.hint, 1)
+        self.resend = None
+        if resend_summary:
+            self.resend = QPushButton("重发摘要")
+            self.resend.setAutoDefault(False)
+            self.resend.setToolTip("只发待处理总数，不显示内容，也不会更改提醒状态。")
+            self.resend.clicked.connect(lambda: self.hint.setText(resend_summary()))
+            foot.addWidget(self.resend)
         if test_notification:
             test = QPushButton("测试通知")
             test.setAutoDefault(False)
@@ -254,6 +261,8 @@ class ReminderDialog(QDialog):
         if self.log.toPlainText() != content:
             self.log.setPlainText(content)
         rows = self.inbox.rows()
+        if self.resend is not None:
+            self.resend.setEnabled(any(not row[4] for row in rows))
         missing = self.inbox.missing_work_year(dt.datetime.fromtimestamp(self.now()).date())
         updates = self.inbox.updates.visible(self.inbox.work, self.now())
         self.coverage.setVisible(bool(missing or updates))

@@ -212,6 +212,18 @@ def check():
         assert not chat.quick.isVisible()
         chat.send_requested.emit("记一下 私密测试内容")
         request.assert_not_called()
+        # 在请求和回复之间切换静默。迟到的正文不能弹到桌面。
+        request.return_value = ("仅在聊天查看", 0)
+        with patch.object(yy.Bubble, "show_text") as popup:
+            chat.send_requested.emit("你好")
+            pet.actions["toggle_silent"]()
+            pet.actions["toggle_silent"]()
+            QTest.qWait(600)
+            assert life.save.get("chat_history")[-1]["content"] == "仅在聊天查看"
+            assert "仅在聊天查看" not in str(popup.call_args_list)
+        request.reset_mock()
+        request.return_value = ("模拟回复", 5)
+        pet.actions["chat"]()
         chat.send_requested.emit("提醒我买狗粮")
         QTest.qWait(550)
         assert "模拟回复" in chat.view.toPlainText()

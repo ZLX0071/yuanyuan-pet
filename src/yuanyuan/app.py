@@ -9,6 +9,7 @@ import os
 import datetime
 import json
 import queue
+import sqlite3
 import random
 import re
 import sys
@@ -24,7 +25,7 @@ from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from yuanyuan.ai import memory as pet_memory
 from yuanyuan.ai.notes import (NOTE_VIEW_RE, local_note_reply, add_note, due_notes,
-                               extract_note, mark_many_reminded, pending_notes)
+                               extract_note, pending_notes)
 from yuanyuan.ai.provider import AIError, Provider, load_ai_config
 from yuanyuan.autostart import get_autostart, set_autostart
 from yuanyuan.config import load_config, save_section
@@ -393,6 +394,7 @@ def main(argv: list[str]) -> int:
     chat_input = ChatInput()
     chat_window = ChatWindow(pack.name)  # P1-2 独立聊天窗（send_chat 定义后再连接信号）
     chat_q: queue.Queue = queue.Queue()
+    chat_epoch = 0
 
     def build_system() -> str:
         persona = (pack.personality or {}).get("prompt", "你是一只可爱的桌宠小狗。")
@@ -467,11 +469,11 @@ def main(argv: list[str]) -> int:
             return
         if not chat_window.isVisible():
             bubble.show_text("……", None)
-        threading.Thread(target=_chat_worker, args=(text, ai_holder["provider"]), daemon=True).start()
+        threading.Thread(target=_chat_worker, args=(text, ai_holder["provider"], chat_epoch), daemon=True).start()
 
     chat_window.send_requested.connect(send_chat)
 
-    def _chat_worker(text: str, provider: Provider) -> None:
+    def _chat_worker(text: str, provider: Provider, epoch: int) -> None:
         with ai_lock:
             try:
                 reply = _ai_chat(text, provider)
@@ -484,9 +486,9 @@ def main(argv: list[str]) -> int:
                         add_note(save, note)
                         due_s = f"，{note['due']} 提醒你" if note.get("due") else ""
                         reply += f"\n（记下啦：{note['text']}{due_s}）"
-                chat_q.put(reply)
+                chat_q.put((epoch, reply))
             except AIError as e:
-                chat_q.put(f"（{e}）")
+                chat_q.put((epoch, f"（{e}）"))
 
     def maybe_proactive(ev: str) -> None:
         """T4.5 主动搭话：特定感知事件低频触发，每日上限来自宠物包 personality.proactive"""
@@ -504,6 +506,8 @@ def main(argv: list[str]) -> int:
 
         provider = ai_holder["provider"]
 
+        epoch = chat_epoch
+
         def worker() -> None:
             if not ai_lock.acquire(blocking=False):
                 return
@@ -513,7 +517,7 @@ def main(argv: list[str]) -> int:
                 msgs = [{"role": "system",
                          "content": build_system() + f"\n现在{context}。主动说一句话（15 字内），不要提问。"}]
                 reply, _ = provider.chat(msgs)
-                chat_q.put(reply)
+                chat_q.put((epoch, reply))
             except AIError:
                 pass
             finally:
@@ -565,6 +569,8 @@ def main(argv: list[str]) -> int:
     actions: dict = {key: (lambda k=key: on_interact(k)) for _, key in INTERACTION_MENU}
 
     def toggle_silent() -> None:
+        nonlocal chat_epoch
+        chat_epoch += 1
         silent["on"] = not silent["on"]
         if silent["on"]:
             window.hide()
@@ -882,9 +888,37 @@ def main(argv: list[str]) -> int:
                                             QSystemTrayIcon.MessageIcon.Information, 4000)
 
     recent = deque(maxlen=10)
+    delivery_failed = False
+
+    def quiet(wall):
+        return (silent["on"] or fullscreen["on"] or focus.running
+                or in_dnd(dnd_holder["cfg"], datetime.datetime.fromtimestamp(wall)))
+
+    def send_summary(count, *, recovered=False):
+        nonlocal delivery_failed
+        prefix = "恢复提醒，" if recovered else ""
+        message = f"{prefix}有 {count} 条提醒待处理，点击缘缘的数字角标查看。"
+        try:
+            tray.showMessage("缘缘提醒", message, QSystemTrayIcon.MessageIcon.Information, 10000)
+        except (OSError, RuntimeError):
+            delivery_failed = True
+            print("[提醒] 系统通知不可用，已保留在提醒中心", flush=True)
+            return "未能发送，待办仍在。请检查系统通知权限后重试。"
+        delivery_failed = False
+        return "已请求发送数量摘要。未看到横幅？请检查系统通知和专注模式。"
+
+    def resend_summary():
+        if quiet(focus.now()):
+            return "当前处于静默、专注、全屏或免打扰时段，解除后可重发。"
+        count = update_pending()
+        return send_summary(count) if count else "目前没有待处理提醒。"
+
 
     def update_pending():
+        nonlocal delivery_failed
         count = sum(not row[4] for row in inbox.rows())
+        if not count:
+            delivery_failed = False
         window.set_pending(count)
         title = f"提醒中心 · {count} 条待处理" if count else "提醒中心…"
         missing = inbox.missing_work_year(datetime.datetime.fromtimestamp(focus.now()).date())
@@ -933,7 +967,10 @@ def main(argv: list[str]) -> int:
             return
         panel.hide()
         calendar_watch.refresh(focus.now())
-        dialog = ReminderDialog(inbox, recent, update_pending, focus.now, test_notification)
+        dialog = ReminderDialog(inbox, recent, update_pending, focus.now, test_notification,
+                                resend_summary=resend_summary)
+        if delivery_failed:
+            dialog.hint.setText("上次系统通知未能发出，待办仍在。可重发数量摘要。")
         if not any(not r[4] for r in dialog.previous) and dialog.agenda:
             dialog.tabs.setCurrentIndex(5)
         if dialog.exec():
@@ -985,8 +1022,10 @@ def main(argv: list[str]) -> int:
     last_reply = {"text": None}
     dnd_holder = {"cfg": load_config(PROJ_ROOT / "data" / "config.json").get("dnd")}  # P0-3 免打扰
 
+    retry_after = 0.
+
     def sense_tick() -> None:
-        nonlocal pending_focus
+        nonlocal pending_focus, retry_after
         now = time.monotonic()
         if hooks is not None:
             moved = hooks["last_move"]()
@@ -1004,7 +1043,9 @@ def main(argv: list[str]) -> int:
                 pass
         try:
             while True:
-                reply = chat_q.get_nowait()
+                epoch, reply = chat_q.get_nowait()
+                if epoch != chat_epoch:
+                    continue
                 last_reply["text"] = reply
                 if chat_window.isVisible():
                     chat_window.append("pet", reply)
@@ -1036,14 +1077,22 @@ def main(argv: list[str]) -> int:
             refresh_tooltip()
             print(f"[专注] {completed}", flush=True)
 
-        if silent["on"] or fullscreen["on"] or focus.running or in_dnd(dnd_holder["cfg"], now_dt):
+        if now < retry_after:
             return
+        try:
+            if quiet(wall):
+                calendar_watch.defer(wall)
+                return
 
-        # 唤醒时同时到达的提醒合并为一条，防止后一条覆盖前一条。
-        habits = reminders.due(wall)
-        events = calendar_watch.scan(now_dt)
-        notes = due_notes(save, now_dt)
-        awakened = inbox.wake(wall)
+            recovered = calendar_watch.quiet_since is not None
+            habits = reminders.due(wall)
+            notes = due_notes(save, now_dt)
+            events = calendar_watch.scan(now_dt)
+            awakened = inbox.collect_due(wall, pending_focus, habits, notes)
+        except (sqlite3.Error, OSError, ValueError):
+            retry_after = now + 10
+            print("[提醒] 暂时无法保存到期状态，10 秒后重试", flush=True)
+            return
         followups = [key for key in awakened if not key.startswith("repeat:")
                      or should_notify(inbox.items[key], wall, inbox.work)]
         lines = []
@@ -1067,35 +1116,14 @@ def main(argv: list[str]) -> int:
             lines.append(habits[0][1] if len(habits) == 1 else "起来活动一下，顺便喝杯水吧！")
         if awakened and not lines:
             # 休息日只更新旧期的待处理状态，不补发工作日横幅。
-            inbox.persist()
             update_pending()
         if lines:
             recent.appendleft(f"{now_dt:%m月%d日 %H:%M}\n" + "\n".join(lines))
-            message = "\n".join(lines[:4])
-            if len(lines) > 4:
-                message += f"\n还有 {len(lines) - 4} 项，见「最近提醒」"
-            # 横幅没有阅读回执，先保留可处理状态，再尝试发系统通知。
-            inbox.record(pending_focus, habits, calendar_watch.batch)
-            for kind, _ in habits:
-                reminders.mark_fired(kind, wall)
-            inbox.persist(focus_notice=None)
             pending_focus = None
-            if events:
-                calendar_watch.delivered()
-            if notes:
-                mark_many_reminded(save, {n["id"] for n in notes}, keep_pending=True)
             count = update_pending()
-            if sys.platform in ("darwin", "win32"):
-                # 锁屏预览不展示私人正文。系统静音时不另弹桌宠气泡。
-                message = f"有 {count} 条提醒待处理，点击缘缘的数字角标查看。"
-            try:
-                tray.showMessage("缘缘提醒", message, QSystemTrayIcon.MessageIcon.Information, 10000)
-            except (OSError, RuntimeError):
-                print("[提醒] 系统通知不可用，已保留在提醒中心", flush=True)
-            if sys.platform not in ("darwin", "win32") and not panel.isVisible():
-                bubble.show_text(message, 12)
-            elif panel.isVisible() and not completed:
-                panel.show_feedback("有新提醒，可在提醒中心处理。")
+            send_summary(count, recovered=recovered)
+            if panel.isVisible() and not completed:
+                panel.show_feedback(f"有 {count} 条提醒待处理，点「提醒」查看。")
             if not completed:
                 sm.force(pack.startup_state or pack.default_state, 2.5)
         for entry in schedule.tick(now_dt):  # X1 作息还原
@@ -1124,9 +1152,7 @@ def main(argv: list[str]) -> int:
         if not inbox.updates.state:
             return
         wall = focus.now()
-        quiet = (silent["on"] or fullscreen["on"] or focus.running
-                 or in_dnd(dnd_holder["cfg"], datetime.datetime.fromtimestamp(wall)))
-        years = inbox.updates.tick(wall, inbox.work, quiet)
+        years = inbox.updates.tick(wall, inbox.work, quiet(wall))
         if years:
             update_pending()
             try:

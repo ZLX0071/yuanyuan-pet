@@ -55,28 +55,56 @@ class ReminderInbox:
             if key.startswith("focus:") and type(item.get("count")) is int:
                 self.items[key]["count"] = item["count"]
 
-    def record(self, focus, habits, calendar_batch):
+    def record(self, focus, habits, calendar_batch, *, target=None):
+        target = self.items if target is None else target
         if focus:
             deadline = focus["deadline"]
-            self.items[f"focus:{deadline}"] = {"at": deadline, "count": focus["count"]}
+            target[f"focus:{deadline}"] = {"at": deadline, "count": focus["count"]}
         for kind, _ in habits:
-            self.items[kind] = {"at": self.reminders.items[kind]["next"]}
+            target[kind] = {"at": self.reminders.items[kind]["next"]}
         for uid, stamp in calendar_batch:
-            self.items["calendar:" + uid] = {"at": stamp}
+            target["calendar:" + uid] = {"at": stamp}
 
-    def wake(self, now):
+    def _ready(self, now):
         """唤醒日历、专注和重复事项。日常和记事由各自的调度器触发。"""
-        ready = []
+        ready = {}
         for key, item in self.items.items():
             if key.startswith("repeat:"):
                 updated = recurrence.due(item, now, self.work)
                 if updated:
-                    self.items[key] = updated
-                    ready.append(key)
+                    ready[key] = updated
             elif key not in self.HABITS and item.get("later") and item["at"] <= now:
-                item["later"] = False
-                ready.append(key)
+                ready[key] = {**item, "later": False}
         return ready
+
+    def wake(self, now):
+        ready = self._ready(now)
+        self.items.update(ready)
+        return list(ready)
+
+    def collect_due(self, now, focus, habits, notes):
+        """将一批到期项与日程去重状态一起提交。失败时保持内存和数据库一致。"""
+        ready = self._ready(now)
+        calendar = self.calendar
+        if not (focus or habits or notes or ready or calendar.batch or calendar.quiet_since is not None):
+            return []
+        keys = {kind for kind, _ in habits} | {"note:" + n["id"] for n in notes}
+        try:
+            with self._edit(keys) as (items, timers, stored, changes):
+                items.update(ready)
+                self.record(focus, habits, calendar.batch, target=items)
+                for kind, _ in habits:
+                    timers[kind]["next_at"] = now + self.reminders.items[kind]["every_s"]
+                for note in stored:
+                    if isinstance(note, dict) and "note:" + str(note.get("id")) in keys:
+                        note.update(reminded=True, awaiting_done=True)
+                        note.pop("snoozed", None)
+                changes.update(calendar.delivery_fields(), focus_notice=None)
+        except Exception:
+            calendar.rollback_batch()
+            raise
+        calendar.quiet_since = None
+        return list(ready)
 
     def persist(self, **changes):
         for kind in self.HABITS:
