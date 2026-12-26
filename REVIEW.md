@@ -369,3 +369,13 @@ unset YUANYUAN_AI_API_KEY YUANYUAN_AI_BASE_URL YUANYUAN_AI_MODEL YUANYUAN_AI_TRU
 - 修复时区旧数据兼容性问题后重新全量运行。20 组离线测试、5 组 Cocoa 测试均通过。两种模式下分别完成记事 14 项、提醒中心 28 项、官方日历 22 项和恢复 24 个进程场景，桌宠回窝及专注面板交互通过。记录在本机 build/verification/20261226-132742-76xpfiae/RESULT.md。
 - Apple Silicon 应用完成构建、本地 ad hoc 深度严格验签、副本复验和隔离启动。另在同一临时数据库启动成品五次，验证旧时间记录补齐且保留扩展字段。启动间通过源码写入、编辑、提前完成并逐次撤销，交替核对下一次排期和历史，最后只剩原记录。
 - 核查公开提交范围，排除个人数据、凭据、测试临时目录、应用包及本机绝对路径。未测试 Windows、远程工作流、真实锁屏和休眠、系统通知展示、跨时区旅行和 Apple 公证。窗口交互通过源码 Cocoa 实测，成品运行采用隔离启动模式。未授权合并主分支或发布安装包。
+
+## 双平台桌宠 · Windows x64 与 Apple Silicon
+
+- 新增 Windows 用户目录与旧便携存档识别，默认安装位置无需写入用户数据。资源复制采用临时目录，失败后可重试。保留现有宠物包和自定义文件。
+- Windows 修正 64 位窗口和显示器句柄、桌面全屏误判、源码启动参数与无限重试。通知隐藏待办正文，保留数字角标。Mac 仍使用原有 Application Support 目录。
+- 两端共用 scripts/desktop_checks.py 的 21 组隔离检查。Windows 第一轮桌宠交互完成后进程异常退出，未上传成品。将测试存档的清理移到父进程，在子进程退出并释放文件后执行。原有断言保留。
+- 源码运行与复测见 [Windows 指南](docs/缘缘-Windows版.md) 和 [Mac 指南](docs/缘缘-Mac版.md)。Windows 运行 scripts/build_portable.bat，Mac 执行 .venv/bin/python scripts/verify_mac.py。仅使用临时数据、模拟通知与本地测试替身。
+- [Windows 原生构建 d6b152e](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/51903978722) 通过 21 组离线与 3 组 Windows Qt 检查，包含真实 Win32 调用。EXE 在含空格的中文临时存档目录下连续启动两次，复核面板截图、日志、SQLite 和宠物文件。下载的 [构建附件](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/51903978722/artifacts/17895505007) 为 56,992,403 字节，SHA-256 为 c7818ed4681eb9f255a5523ffbe6b316f390553d702eadb212102715c33f64d3，与上传记录一致。ZIP 校验正常，含 x64 EXE、Qt Windows 插件、7 份宠物清单，无测试数据库或日志。GitHub 附件保留至 2027-01-25。
+- 未验证实体 Windows 电脑多屏缩放、真实锁屏和专注模式通知投递、全局热键及开机启动注册。Windows 未做 Authenticode 签名，Mac 为本地签名，未公证。仅更新开发分支，不发布 Release。
+- Mac 最终复跑 21 组离线检查和 5 组 Cocoa 窗口检查通过。仅 Win32 专属用例在 Mac 跳过，由 Windows 执行。重新构建 Apple Silicon 应用，原件、交付副本均通过 codesign --verify --deep --strict，隔离启动并正常退出。

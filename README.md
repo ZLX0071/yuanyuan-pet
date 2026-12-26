@@ -82,19 +82,9 @@ python3.11 -m venv .venv
 
 该模式不会读取已保存的服务地址或写回密钥。设置页将锁定服务信息。变更环境后重启应用，macOS 从终端运行 `dist/缘缘桌宠.app/Contents/MacOS/YuanyuanPet` 可继承当前环境，Finder 双击不一定继承。已有配置和历史不会自动清空。
 
-## Windows 快速开始
+## Windows x64 试用版
 
-**便携版**（推荐）：下载 Release 里的 `YuanyuanPet-portable.zip` → 解压 → 双击 `YuanyuanPet.exe`。
-
-**源码运行**：
-
-```bash
-python -m venv .venv && .venv\Scripts\activate
-pip install -r requirements.txt
-python main.py
-```
-
-不想配 AI？跳过——除聊天外全部功能照常。
+从 [GitHub Actions](https://github.com/ZLX0071/yuanyuan-pet/actions/workflows/ci.yml?query=branch%3Acodex%2Fmac-daily) 下载通过测试的 YuanyuanPet-Windows-x64，完整解压后双击 YuanyuanPet.exe。测试包未做发行商签名。新版默认保存到用户本机目录，仍兼容已有便携存档。详见 [Windows 使用、升级与构建](docs/缘缘-Windows版.md)。
 
 ## 文档
 
