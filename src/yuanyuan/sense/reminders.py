@@ -12,12 +12,14 @@ DEFAULT_REMINDERS = {
 
 def in_dnd(cfg: dict | None, now: datetime.datetime) -> bool:
     """免打扰时段判定；支持跨午夜窗口（如 23:00-08:00）。cfg: {enabled,start,end}"""
-    if not cfg or not cfg.get("enabled"):
+    if not isinstance(cfg, dict) or not cfg.get("enabled"):
         return False
     try:
         start = datetime.time.fromisoformat(str(cfg.get("start", "23:00")))
         end = datetime.time.fromisoformat(str(cfg.get("end", "08:00")))
     except ValueError:
+        return False
+    if start.tzinfo or end.tzinfo:  # 配置只接受本地钟表时间
         return False
     cur = now.time()
     if start <= end:
@@ -27,17 +29,30 @@ def in_dnd(cfg: dict | None, now: datetime.datetime) -> bool:
 
 class ReminderScheduler:
     def __init__(self, pack_sense_cfg: dict | None, t0: float = 0.0):
-        cfg = (pack_sense_cfg or {}).get("reminders") or {}
+        cfg = pack_sense_cfg.get("reminders") if isinstance(pack_sense_cfg, dict) else None
         self.items: dict[str, dict] = {}
         for kind, default in DEFAULT_REMINDERS.items():
             item = dict(default)
-            item.update(cfg.get(kind) or {})
-            item["every_s"] = float(item["every_min"]) * 60
+            override = cfg.get(kind) if isinstance(cfg, dict) else None
+            if isinstance(override, dict):
+                item.update(override)
+            try:
+                minutes = float(item["every_min"])
+            except (TypeError, ValueError, OverflowError):
+                minutes = 0
+            if not 0 < minutes <= 2**31 - 1:  # QSpinBox 接受有符号 32 位整数
+                minutes = default["every_min"]
+            item["every_min"] = minutes
+            item["every_s"] = minutes * 60
+            if not isinstance(item["message"], str) or not item["message"].strip():
+                item["message"] = default["message"]
             item["next"] = t0 + item["every_s"]
             self.items[kind] = item
 
-    def set_enabled(self, kind: str, enabled: bool) -> None:
+    def set_enabled(self, kind: str, enabled: bool, now: float | None = None) -> None:
         if kind in self.items:
+            if enabled and not self.is_enabled(kind) and now is not None:
+                self.mark_fired(kind, now)
             self.items[kind]["enabled"] = enabled
 
     def is_enabled(self, kind: str) -> bool:

@@ -1,7 +1,7 @@
 """只读 ICS 日历接入（M4.5-F-C + P2-2）：data/*.ics，开始前 15 分钟提醒一次。
 
 支持浮动本地时间与 Z(UTC)；全天事件不提醒；RRULE 支持 FREQ=DAILY/WEEKLY
-（可含 INTERVAL 与 BYDAY，BYDAY 仅在 WEEKLY 下生效），每次 occurrence 只报一次。
+（可含 COUNT、UNTIL、INTERVAL 与 BYDAY，BYDAY 仅在 WEEKLY 下生效），每次 occurrence 只报一次。
 文件每 5 分钟重扫一次。
 """
 
@@ -27,14 +27,16 @@ def parse_ics(text: str) -> list[dict]:
         if ln.startswith("BEGIN:VEVENT"):
             cur = {}
         elif ln.startswith("END:VEVENT"):
-            if cur and cur.get("dtstart"):
+            if cur and cur.get("dtstart") and not cur.get("cancelled"):
                 events.append(cur)
             cur = None
         elif cur is not None and ":" in ln:
             key, _, val = ln.partition(":")
             key = key.split(";")[0].upper()
             val = val.strip()
-            if key == "UID":
+            if key == "STATUS" and val.upper() == "CANCELLED":
+                cur["cancelled"] = True
+            elif key == "UID":
                 cur["uid"] = val
             elif key == "SUMMARY":
                 cur["summary"] = val
@@ -54,26 +56,47 @@ def _expand_rrule(rrule: str, start: datetime.datetime,
             k, v = chunk.split("=", 1)
             parts[k.strip().upper()] = v.strip().upper()
     freq = parts.get("FREQ", "")
-    interval = max(1, int(parts.get("INTERVAL", "1") or 1))
+    try:
+        interval = int(parts.get("INTERVAL", "1"))
+        count = int(parts["COUNT"]) if "COUNT" in parts else None
+    except ValueError:
+        return []
+    if interval < 1 or freq not in ("DAILY", "WEEKLY"):
+        return []
+    until = None
+    if "UNTIL" in parts:
+        value = parts["UNTIL"]
+        until = _parse_dt(value + "T235959" if len(value) == 8 else value)
+        if until is None:
+            return []
+
+    weekdays = sorted({_WEEKDAYS[d] for d in parts.get("BYDAY", "").split(",")
+                       if d in _WEEKDAYS})
+    if "BYDAY" in parts and not weekdays:
+        return []
+    weekdays = weekdays or [start.weekday()]
+    skipped = sum(day < start.weekday() for day in weekdays)
+
+    # 只检查窗口内的日期。旧日历不必从首次发生日逐天重放。
     out: list[datetime.datetime] = []
     horizon = now + datetime.timedelta(days=horizon_days)
-    if freq == "DAILY":
-        occ = start
-        while occ < horizon:
-            if occ >= now:
-                out.append(occ)
-            occ += datetime.timedelta(days=interval)
-    elif freq == "WEEKLY":
-        byday = [d for d in parts.get("BYDAY", "").split(",") if d in _WEEKDAYS]
-        weekdays = [_WEEKDAYS[d] for d in byday] or [start.weekday()]
-        occ = start
-        weeks = 0
-        while occ < horizon:
-            if weeks % interval == 0 and occ >= now and occ.weekday() in weekdays:
-                out.append(occ)
-            occ += datetime.timedelta(days=1)
-            if occ.weekday() == 0:
-                weeks += 1
+    for offset in range(horizon_days + 1):
+        occ = datetime.datetime.combine(now.date() + datetime.timedelta(days=offset), start.time())
+        if occ < start or occ < now or occ >= horizon or (until and occ > until):
+            continue
+        days = (occ.date() - start.date()).days
+        if freq == "DAILY":
+            index, remainder = divmod(days, interval)
+            if remainder:
+                continue
+        else:
+            # 周一为周首。首周早于 DTSTART 的 BYDAY 不占 COUNT。
+            week = (days + start.weekday()) // 7
+            if week % interval or occ.weekday() not in weekdays:
+                continue
+            index = week // interval * len(weekdays) + weekdays.index(occ.weekday()) - skipped
+        if count is None or index < count:
+            out.append(occ)
     return out
 
 
@@ -86,7 +109,7 @@ def _parse_dt(value: str) -> datetime.datetime | None:
                 tzinfo=datetime.timezone.utc).astimezone().replace(tzinfo=None)
         if "T" in v:
             return datetime.datetime.strptime(v, "%Y%m%dT%H%M%S")
-    except ValueError:
+    except (ValueError, OverflowError, OSError):
         return None
     return None  # 全天日期（8 位）不提醒
 
@@ -121,7 +144,7 @@ class CalendarWatch:
             occurrences = _expand_rrule(str(ev.get("rrule", "")), start, now) \
                 if ev.get("rrule") else [start]
             for occ in occurrences:
-                uid = f"{base_uid}|{occ.date().isoformat()}"
+                uid = f"{base_uid}|{occ.isoformat()}"
                 if uid in self._seen:
                     continue
                 delta = (occ - now).total_seconds()

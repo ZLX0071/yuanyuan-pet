@@ -94,6 +94,39 @@ def check_settings() -> None:
     ctx["save_ai_cfg"].assert_not_called()
     if sys.platform != "win32":
         ctx["set_autostart"].assert_not_called()
+    ctx["ai_cfg"] = lambda: {"environment": True, "model": "deepseek-v4.1-flash",
+                              "api_key": "mock", "base_url": "https://example.invalid/v1"}
+    managed = SettingsDialog(ctx)
+    managed.tabs.setCurrentIndex(2)
+    managed.show()
+    app.processEvents()
+    assert not managed.ed_key.text() and managed.ed_base.isReadOnly()
+    with patch("yuanyuan.ai.provider.Provider") as provider, patch.object(QMessageBox, "information"):
+        provider.return_value.chat.return_value = ("OK", 1)
+        managed.btn_test.click()
+        assert QThreadPool.globalInstance().waitForDone(2000)
+        app.processEvents()
+        assert provider.call_args.args[0]["api_key"] == "mock"
+    managed._save()
+    assert managed.result() == 1
+    ctx["save_ai_cfg"].assert_not_called()
+    ctx["ai_cfg"] = lambda: {"environment": True}
+    disabled = SettingsDialog(ctx)
+    assert not disabled.btn_test.isEnabled() and disabled.ed_key.isReadOnly()
+    from yuanyuan.engine.notes_dialog import NotesDialog
+    notes = [{"text": "<测试>", "id": str(i)} for i in range(40)]
+    window = NotesDialog({"get_notes": lambda: notes, "on_delete": Mock(), "on_done": Mock()})
+    window.show()
+    app.processEvents()
+    assert window.scroll.verticalScrollBar().maximum() > 0
+    with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
+        window._act("on_delete", "0")
+    window.ctx["on_delete"].assert_not_called()
+    window._act("on_done", "1")
+    window.ctx["on_done"].assert_called_once_with("1")
+    notes.clear()
+    window.refresh()
+    assert "0" in window.heading.text()
     print("✓ 设置分栏、作息示例及校验、提醒保存、未配置 AI 时不启动服务")
 
 

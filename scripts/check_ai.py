@@ -3,6 +3,7 @@
 运行：python scripts/check_ai.py
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -10,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from yuanyuan.ai.provider import Provider, load_ai_config  # noqa: E402
 
-PROJ_ROOT = Path(__file__).resolve().parents[1]
+PROJ_ROOT = Path(os.environ.get("YUANYUAN_PROFILE") or Path(__file__).resolve().parents[1])
 
 
 def main() -> int:

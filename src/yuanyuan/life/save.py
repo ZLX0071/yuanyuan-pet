@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 import sqlite3
 import threading
 import time
@@ -33,23 +34,21 @@ class Save:
                 conn.close()  # 必须先释放句柄，否则 Windows 上无法改名/删除
                 raise
             return conn
-        except sqlite3.DatabaseError:
+        except sqlite3.DatabaseError as exc:
+            # 忙、只读、磁盘满都不意味着存档损坏。
+            code = getattr(exc, "sqlite_errorcode", 0) & 255
+            if code not in (11, 26) and str(exc) not in (
+                    "file is not a database", "database disk image is malformed"):
+                raise
             self._quarantine()
             conn = sqlite3.connect(self.path, check_same_thread=False)
             _init_kv_table(conn)
             return conn
 
     def _quarantine(self) -> None:
-        bad = self.path.with_name(f"{self.path.name}.corrupt-{int(time.time())}")
-        try:
-            self.path.rename(bad)
-            print(f"⚠ 存档损坏，已备份为 {bad.name}，从新存档开始", flush=True)
-        except OSError:
-            try:
-                self.path.unlink()
-                print("⚠ 存档损坏且无法改名备份，已删除重建", flush=True)
-            except OSError as e:
-                print(f"⚠ 存档损坏且无法清理（{e}）", flush=True)
+        bad = self.path.with_name(f"{self.path.name}.corrupt-{int(time.time())}-{uuid.uuid4().hex}")
+        self.path.rename(bad)  # 备份失败时保留原件，禁止删除
+        print(f"⚠ 存档损坏，已备份为 {bad.name}，从新存档开始", flush=True)
 
     def get(self, key: str, default=None):
         with self._lock:

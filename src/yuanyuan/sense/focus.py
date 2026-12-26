@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import math
+
 
 class FocusTimer:
     def __init__(self, duration_s: float = 1500.0):  # 25 分钟
-        self.duration = duration_s
+        try:
+            seconds = float(duration_s)
+        except (ValueError, TypeError, OverflowError):
+            seconds = 0.0
+        self.duration = seconds if 0 < seconds <= (2**31 - 1) * 60 else 1500.0
         self.end: float | None = None
 
     @property
@@ -27,4 +33,4 @@ class FocusTimer:
         return False
 
     def remaining_s(self, now: float) -> int:
-        return int(self.end - now) if self.end is not None else 0
+        return max(0, math.ceil(self.end - now)) if self.end is not None else 0

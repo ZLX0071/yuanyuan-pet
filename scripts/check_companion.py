@@ -25,6 +25,19 @@ def check():
     life = panel.life
     tray = QApplication.instance().findChild(QSystemTrayIcon)
     menu = tray.contextMenu()
+    next(a for a in menu.actions() if "跟缘缘说话" in a.text()).trigger()
+    chat = find(yy.ChatWindow)
+    assert chat.quick.isVisible()
+    chat.edit.setText("10分钟后 检查 <测试> &amp;")
+    from PyQt6.QtWidgets import QPushButton
+    buttons = {b.text(): b for b in chat.quick.findChildren(QPushButton)}
+    buttons["记一下"].click()
+    QTest.keyClick(chat.edit, Qt.Key.Key_Return)
+    buttons["我的记事"].click()
+    assert "检查 <测试> &amp;" in chat.view.toPlainText()
+    assert yy.pending_notes(life.save)[0]["due"]
+    assert not life.save.get("chat_history")
+    chat.hide()
     switch = next(a.menu() for a in menu.actions() if "切换宠物" in a.text())
     switch.aboutToShow.emit()
     assert len(switch.actions()) >= 6
@@ -96,6 +109,31 @@ def check():
     assert life.save.get("notes")[-1]["text"] == "买狗粮"
     chat.send_requested.emit("握手")
     assert pet.sm.current == "shake"
+    # 模拟服务切换。显式记事永不出站，主请求耗尽额度后不再触发抽取。
+    def configure(dialog):
+        dialog.ed_base.setText("https://example.invalid/v1")
+        dialog.ed_model.setText("mock")
+        dialog.ed_key.setText("fake")
+        dialog.sp_budget.setValue(5)
+        dialog._save()
+        return dialog.result()
+
+    with patch.object(yy, "set_autostart"), patch.object(yy, "get_autostart", return_value=False), \
+            patch.object(yy.SettingsDialog, "exec", configure), \
+            patch("socket.getaddrinfo", return_value=[(0, 0, 0, "", ("8.8.8.8", 443))]), \
+            patch.object(yy.Provider, "chat", return_value=("模拟回复", 5)) as request:
+        pet.actions["settings"]()
+        assert not chat.quick.isVisible()
+        chat.send_requested.emit("记一下 私密测试内容")
+        request.assert_not_called()
+        chat.send_requested.emit("提醒我买狗粮")
+        QTest.qWait(550)
+        assert "模拟回复" in chat.view.toPlainText()
+        chat.send_requested.emit("提醒我开会")
+        QTest.qWait(550)
+        assert "额度" in chat.view.toPlainText()
+        request.assert_called_once()
+        assert "私密测试内容" not in str(request.call_args)
     chat.hide()
     click("walk")
     assert pet.sm.current == 'walk'
@@ -131,6 +169,7 @@ if __name__ == '__main__':
         return original()
 
     with tempfile.TemporaryDirectory() as tmp, patch.object(yy, "PROJ_ROOT", Path(tmp)), \
+            patch("urllib.request.OpenerDirector.open", side_effect=AssertionError("禁止网络")), \
             patch.object(QApplication, "exec", run), patch.object(yy,"start_hooks",lambda q: None):
         code = yy.main([])
         logs = ''.join(p.read_text() for p in Path(tmp).glob('data/logs/*.log'))

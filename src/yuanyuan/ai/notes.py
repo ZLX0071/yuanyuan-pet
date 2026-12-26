@@ -45,12 +45,12 @@ def extract_note(provider: Provider, user_text: str) -> dict | None:
         data = json.loads(match.group(0))
     except json.JSONDecodeError:
         return None
-    if not data.get("is_note"):
+    if data.get("is_note") is not True or not isinstance(data.get("text"), str) or not data["text"].strip():
         return None
     note = {
         "id": uuid.uuid4().hex[:8],
-        "text": str(data.get("text", user_text))[:80],
-        "due": data.get("due"),
+        "text": data["text"].strip()[:80],
+        "due": data.get("due") if isinstance(data.get("due"), str) else None,
         "created": datetime.datetime.now().isoformat(timespec="minutes"),
         "reminded": False,
     }
@@ -60,6 +60,41 @@ def extract_note(provider: Provider, user_text: str) -> dict | None:
         except ValueError:
             note["due"] = None
     return note
+
+
+def local_note_reply(save, text: str, now: datetime.datetime | None = None) -> str:
+    """显式记事口令只在本机解析，支持相对时长、今天/明天和完整日期。"""
+    now = now or datetime.datetime.now()
+    body = text.strip().removeprefix("记一下").lstrip(" ：:")
+    relative = re.match(r"(\d+)\s*(分钟|小时)后", body)
+    absolute = re.match(r"(?:(今天|明天|\d{4}-\d{2}-\d{2})\s*)?(\d+)[:：](\d+)", body)
+    due = None
+    try:
+        if relative:
+            amount, unit = relative.groups()
+            minutes = int(amount) * (60 if unit == "小时" else 1)
+            due = now + datetime.timedelta(minutes=minutes)
+            body = body[relative.end():].strip()
+        elif absolute:
+            day, hour, minute = absolute.groups()
+            if day in (None, "今天", "明天"):
+                date = now.date() + datetime.timedelta(days=int(day == "明天"))
+            else:
+                date = datetime.date.fromisoformat(day)
+            if len(hour) > 2 or len(minute) != 2:
+                raise ValueError
+            due = datetime.datetime.combine(date, datetime.time(int(hour), int(minute)), now.tzinfo)
+            body = body[absolute.end():].strip()
+    except (ValueError, OverflowError):
+        return "时间格式有误，未保存。试试「记一下 明天 09:30 开会」。"
+    if due and due <= now:
+        return "请选择未来的时间，未保存。试试「记一下 10分钟后 喝水」。"
+    if not body:
+        return "还缺记事内容，试试「记一下 买狗粮」。"
+    stamp = due.isoformat(" ", timespec="seconds" if relative else "minutes") if due else None
+    add_note(save, {"id": uuid.uuid4().hex, "text": body, "due": stamp,
+                    "created": now.isoformat(), "reminded": False})
+    return f"记在本机啦，{stamp} 提醒你。" if stamp else "记在本机啦，这条没有定时提醒。"
 
 
 # ---- 存储（Save KV；全部本地）----
@@ -80,9 +115,14 @@ def due_notes(save, now: datetime.datetime) -> list[dict]:
         if not n.get("due"):
             continue
         try:
-            if datetime.datetime.fromisoformat(str(n["due"])) <= now:
+            due = datetime.datetime.fromisoformat(str(n["due"]).replace("Z", "+00:00"))
+            # 旧记录为本机时间，部分模型返回带 UTC 偏移的时间。
+            if due.tzinfo is not None or now.tzinfo is not None:
+                due = due.astimezone()
+                now = now.astimezone()
+            if due <= now:
                 out.append(n)
-        except ValueError:
+        except (ValueError, OverflowError, OSError):
             continue
     return out
 

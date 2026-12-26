@@ -22,7 +22,7 @@ from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from yuanyuan.ai import memory as pet_memory
-from yuanyuan.ai.notes import (NOTE_VIEW_RE, add_note, delete_note, due_notes,
+from yuanyuan.ai.notes import (NOTE_VIEW_RE, local_note_reply, add_note, delete_note, due_notes,
                                extract_note, mark_reminded, pending_notes)
 from yuanyuan.ai.provider import AIError, Provider, load_ai_config
 from yuanyuan.autostart import get_autostart, set_autostart
@@ -280,9 +280,34 @@ def main(argv: list[str]) -> int:
         print(f"[AI] {e}")
         cfg = None
     ai_holder: dict = {"cfg": cfg, "provider": None}
+    def _bump_usage(tokens: int) -> None:
+        usage_key = f"ai_usage_{time.strftime('%Y%m')}"
+        used = int(save.get(usage_key, 0) or 0)
+        save.set(usage_key, used + tokens)
+        print(f"[AI] tokens +{tokens}（本月 {used + tokens:,}）", flush=True)
+
+    def _within_budget() -> bool:
+        cfg = ai_holder["cfg"]
+        if cfg is None:
+            return True  # 无 AI 配置时由调用方拦截，这里不影响
+        used = int(save.get(f"ai_usage_{time.strftime('%Y%m')}", 0) or 0)
+        return used < int(cfg["monthly_token_budget"])
+
+    class SessionProvider(Provider):
+        """所有自动请求与用户对话共用额度，连接测试除外。"""
+
+        def chat(self, messages):
+            if self is not ai_holder["provider"]:
+                raise AIError("AI 配置已更改，请重新发送")
+            if not _within_budget():
+                raise AIError("本月额度已用完，下个月再聊吧")
+            reply, tokens = super().chat(messages)
+            _bump_usage(tokens)
+            return reply, tokens
+
     if ai_holder["cfg"]:
         try:
-            ai_holder["provider"] = Provider(ai_holder["cfg"])
+            ai_holder["provider"] = SessionProvider(ai_holder["cfg"])
         except AIError as e:
             print(f"[AI] {e}")
     if ai_holder["provider"]:
@@ -346,37 +371,28 @@ def main(argv: list[str]) -> int:
         return [{"role": "system", "content": build_system()}] + history[-6:] + \
                [{"role": "user", "content": user_text}]
 
-    def _bump_usage(tokens: int) -> None:
-        usage_key = f"ai_usage_{time.strftime('%Y%m')}"
-        used = int(save.get(usage_key, 0) or 0)
-        save.set(usage_key, used + tokens)
-        print(f"[AI] tokens +{tokens}（本月 {used + tokens:,}）", flush=True)
+    ai_lock = threading.Lock()
 
-    def _within_budget() -> bool:
-        cfg = ai_holder["cfg"]
-        if cfg is None:
-            return True  # 无 AI 配置时由调用方拦截，这里不影响
-        used = int(save.get(f"ai_usage_{time.strftime('%Y%m')}", 0) or 0)
-        return used < int(cfg["monthly_token_budget"])
-
-    def _ai_chat(user_text: str) -> str:
-        provider, ai_cfg = ai_holder["provider"], ai_holder["cfg"]
-        assert provider is not None and ai_cfg is not None
+    def _ai_chat(user_text: str, provider: Provider) -> str:
+        if provider is not ai_holder["provider"]:
+            return "（AI 配置已更改，请重新发送）"
         if not _within_budget():
             return "（这个月的脑力额度用完啦，下个月再聊…）"
-        reply, tokens = provider.chat(build_messages(user_text))
-        _bump_usage(tokens)
+        reply, _ = provider.chat(build_messages(user_text))
         history = save.get("chat_history", []) or []
         history += [{"role": "user", "content": user_text}, {"role": "assistant", "content": reply}]
         save.set("chat_history", history)  # 完整保留，由 maintain() 摘要收缩
-        pet_memory.maintain(save, provider)  # P1-1：溢出段摘要为长期记忆
+        if provider is ai_holder["provider"] and _within_budget():
+            pet_memory.maintain(save, provider)  # P1-1：溢出段摘要为长期记忆
         return reply
 
     def send_chat(text: str) -> None:
         sm.note_interaction()
         if chat_window.isVisible():  # P1-2：窗口开着走窗口
             chat_window.append("user", text)
-        if NOTE_VIEW_RE.search(text):  # 本地快路径：看记事不打 AI
+        if text.strip().startswith("记一下"):
+            msg = local_note_reply(save, text)
+        elif NOTE_VIEW_RE.search(text):
             notes = pending_notes(save)
             if not notes:
                 msg = "（现在没有待办的记事哦）"
@@ -384,6 +400,9 @@ def main(argv: list[str]) -> int:
                 lines = [f"• {n['text']}" + (f"（{n['due']} 提醒）" if n.get("due") else "")
                          for n in notes[:8]]
                 msg = "你的记事：\n" + "\n".join(lines)
+        else:
+            msg = None
+        if msg is not None:
             if chat_window.isVisible():
                 chat_window.append("pet", msg)
             else:
@@ -403,12 +422,6 @@ def main(argv: list[str]) -> int:
             elif command in ("你好", "缘缘", "我回来了"):
                 sm.force(pack.startup_state or pack.default_state, 3)
                 msg = "你回来啦！我一直在等你。"
-            elif text.startswith("记一下") and text[3:].strip(" ：:"):
-                import uuid
-                body = text[3:].strip(" ：:")
-                add_note(save, {"id": uuid.uuid4().hex, "text": body, "due": None,
-                                "reminded": False, "created": datetime.datetime.now().isoformat()})
-                msg = "记在本机啦，这条没有定时提醒。"
             else:
                 msg = "我现在只听得懂本地口令。试试「玩球」「握手」「散步」「晚安」或「记一下 买狗粮」。"
             if chat_window.isVisible():
@@ -418,24 +431,26 @@ def main(argv: list[str]) -> int:
             return
         if not chat_window.isVisible():
             bubble.show_text("……", None)
-        threading.Thread(target=_chat_worker, args=(text,), daemon=True).start()
+        threading.Thread(target=_chat_worker, args=(text, ai_holder["provider"]), daemon=True).start()
 
     chat_window.send_requested.connect(send_chat)
 
-    def _chat_worker(text: str) -> None:
-        try:
-            reply = _ai_chat(text)
+    def _chat_worker(text: str, provider: Provider) -> None:
+        with ai_lock:
             try:
-                note = extract_note(ai_holder["provider"], text)  # 启发式闸门命中才多花一次小调用
-            except AIError:
-                note = None
-            if note:
-                add_note(save, note)
-                due_s = f"，{note['due']} 提醒你" if note.get("due") else ""
-                reply += f"\n（记下啦：{note['text']}{due_s}）"
-            chat_q.put(reply)
-        except AIError as e:
-            chat_q.put(f"（{e}）")
+                reply = _ai_chat(text, provider)
+                if provider is ai_holder["provider"] and _within_budget():
+                    try:
+                        note = extract_note(provider, text)
+                    except AIError:
+                        note = None
+                    if note:
+                        add_note(save, note)
+                        due_s = f"，{note['due']} 提醒你" if note.get("due") else ""
+                        reply += f"\n（记下啦：{note['text']}{due_s}）"
+                chat_q.put(reply)
+            except AIError as e:
+                chat_q.put(f"（{e}）")
 
     def maybe_proactive(ev: str) -> None:
         """T4.5 主动搭话：特定感知事件低频触发，每日上限来自宠物包 personality.proactive"""
@@ -451,15 +466,22 @@ def main(argv: list[str]) -> int:
         save.set(key, count + 1)
         context = "主人刚回到电脑前" if ev == "user_return" else "主人已经连续工作一个小时了"
 
+        provider = ai_holder["provider"]
+
         def worker() -> None:
+            if not ai_lock.acquire(blocking=False):
+                return
             try:
+                if provider is not ai_holder["provider"] or not _within_budget():
+                    return
                 msgs = [{"role": "system",
                          "content": build_system() + f"\n现在{context}。主动说一句话（15 字内），不要提问。"}]
-                reply, tokens = ai_holder["provider"].chat(msgs)
-                _bump_usage(tokens)
+                reply, _ = provider.chat(msgs)
                 chat_q.put(reply)
             except AIError:
                 pass
+            finally:
+                ai_lock.release()
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -517,9 +539,10 @@ def main(argv: list[str]) -> int:
         print(f"[静默] {'开启：宠物隐藏，提醒暂停' if silent['on'] else '关闭'}", flush=True)
 
     def open_chat() -> None:
+        chat_window.set_online(ai_holder["provider"] is not None)
         chat_window.load_history(save.get("chat_history", []) or [])
         if not ai_holder["provider"]:
-            chat_window.append("pet", "本地模式 · 试试「握手」「玩球」「摸摸」「散步」「晚安」或「记一下 买狗粮」。自由聊天可在设置里开启 AI。")
+            chat_window.append("pet", "我会握手、散步，也能帮你记事。试试“记一下 10分钟后 喝水”，到点我会提醒你。")
         chat_window.show()
         chat_window.activateWindow()
         chat_window.raise_()
@@ -580,7 +603,11 @@ def main(argv: list[str]) -> int:
     sense_cfg = dict(pack.sense_cfg or {})
     overrides = save.get("reminders", {})
     defaults = sense_cfg.get("reminders") or {}
-    sense_cfg["reminders"] = {k: {**defaults.get(k, {}), **overrides.get(k, {})}
+    def reminder_item(source, kind):
+        value = source.get(kind) if isinstance(source, dict) else None
+        return value if isinstance(value, dict) else {}
+
+    sense_cfg["reminders"] = {k: {**reminder_item(defaults, k), **reminder_item(overrides, k)}
                               for k in ("water", "rest")}
     reminders = ReminderScheduler(sense_cfg, t0=time.monotonic())
 
@@ -591,7 +618,7 @@ def main(argv: list[str]) -> int:
             act.setChecked(reminders.is_enabled(key))
 
     def set_reminder(kind, enabled):
-        reminders.set_enabled(kind, enabled)
+        reminders.set_enabled(kind, enabled, now=time.monotonic())
         persist_reminders()
 
     actions["reminder"] = set_reminder
@@ -620,17 +647,24 @@ def main(argv: list[str]) -> int:
 
     # ---- 设置界面（T5.3）：全部配置保存即生效 ----
     def save_ai_cfg(cfg: dict) -> None:
+        if cfg.get("environment"):
+            return
         save_section(PROJ_ROOT / "data" / "config.json", "ai", cfg)  # 按节合并，不清掉 ui/dnd
         ai_holder["cfg"] = cfg
         if not cfg.get("api_key"):
             ai_holder["provider"] = None
             return
         try:
-            ai_holder["provider"] = Provider(cfg)
+            ai_holder["provider"] = SessionProvider(cfg)
             print(f"[AI] 配置已更新：{cfg['model']}", flush=True)
         except AIError as e:
             ai_holder["provider"] = None
             print(f"⚠ AI 配置无效：{e}", flush=True)
+
+    def settings_ai_cfg():
+        if "YUANYUAN_AI_API_KEY" in os.environ:
+            return ai_holder["cfg"] or {"environment": True}
+        return ai_holder["cfg"] or load_config(config_path).get("ai")
 
     def apply_scale(scale: float) -> None:
         pack.scale = scale
@@ -646,7 +680,7 @@ def main(argv: list[str]) -> int:
 
     def open_settings() -> None:
         ctx = {
-            "ai_cfg": lambda: ai_holder["cfg"],
+            "ai_cfg": settings_ai_cfg,
             "save_ai_cfg": save_ai_cfg,
             "reminders": reminders,
             "now": lambda: time.monotonic(),
@@ -665,6 +699,7 @@ def main(argv: list[str]) -> int:
         }
         dialog = SettingsDialog(ctx)
         if dialog.exec():
+            chat_window.set_online(ai_holder["provider"] is not None)
             persist_reminders()
             save.set("focus_duration", focus.duration)
             sync_focus_label()
@@ -839,7 +874,7 @@ def main(argv: list[str]) -> int:
             tray.showMessage("缘缘提醒", message, QSystemTrayIcon.MessageIcon.Information, 6000)
             reminders.mark_fired(kind, now)
             sm.force(pack.startup_state or pack.default_state, 2.5)
-            print(f"[提醒] {kind}: {message}", flush=True)
+            print(f"[提醒] {kind}", flush=True)
         if focus.poll(now):  # 番茄钟完成（M4.5-F-D）
             count_key = f"pomodoro_{time.strftime('%Y%m%d')}"
             count = int(save.get(count_key, 0) or 0) + 1
@@ -848,7 +883,7 @@ def main(argv: list[str]) -> int:
             if result and result[0]:
                 sm.force(result[0], result[1])
             sync_focus_label()
-            if not silent["on"] and not dnd_now:
+            if not silent["on"] and not dnd_now and not fullscreen["on"]:
                 tray.showMessage("专注完成！", f"第 {count} 个番茄钟达成，缘缘很开心！", QSystemTrayIcon.MessageIcon.Information, 6000)
             print(f"[专注] 完成，今天第 {count} 个", flush=True)
             refresh_tooltip()
@@ -873,7 +908,7 @@ def main(argv: list[str]) -> int:
             if entry.get("label"):
                 bubble.place_above(window.frameGeometry())
                 bubble.show_text(f"（{entry['label']}～）", 6)
-            print(f"[作息] {entry.get('label', '') or '作息'} → {entry['state']}", flush=True)
+            print(f"[作息] → {entry['state']}", flush=True)
         # P0-4 深夜懂事：0~5 点每晚一次，不弹系统通知（免打扰时段只出气泡）
         if now_dt.hour < 5 and not silent["on"] and not fullscreen["on"]:
             night_key = f"late_night_{now_dt.date().isoformat()}"

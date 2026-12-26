@@ -9,8 +9,10 @@
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
+import os
 import socket
 import urllib.error
 import urllib.request
@@ -32,40 +34,77 @@ class AIError(Exception):
 
 
 def _validate_url(url: str) -> None:
-    parsed = urlparse(url)
+    if not isinstance(url, str) or any(c.isspace() or ord(c) < 32 for c in url):
+        raise AIError("AI 服务地址格式有误")
+    try:
+        parsed = urlparse(url)
+        port = parsed.port
+    except ValueError:
+        raise AIError("AI 服务地址或端口格式有误") from None
+    if parsed.username is not None or parsed.query or parsed.fragment or port == 0:
+        raise AIError("请填写不含凭据、查询参数和片段的 AI 服务地址")
     if parsed.scheme not in ("http", "https"):
         raise AIError("AI 服务地址只支持 http/https")
     host = parsed.hostname
     if not host:
         raise AIError("AI 服务地址缺少主机名")
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    port = port or (443 if parsed.scheme == "https" else 80)
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except socket.gaierror as e:
-        raise AIError(f"AI 服务域名解析失败：{host}") from e
+    except (OSError, UnicodeError):
+        raise AIError("AI 服务域名解析失败") from None
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])
-        if (ip.is_loopback or ip.is_private or ip.is_link_local
-                or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
+        if not ip.is_global or ip.is_reserved or ip.is_multicast:
             raise AIError(f"AI 服务地址指向内网/保留地址（{ip}），已拒绝")
 
 
 def load_ai_config(path: str | Path) -> dict | None:
     """读取并合并配置；缺失/无 Key 时返回 None（AI 功能优雅降级）。"""
+    # Never pair a process credential with a saved (possibly untrusted) endpoint.
+    if "YUANYUAN_AI_API_KEY" in os.environ:
+        key = os.getenv("YUANYUAN_AI_API_KEY", "").strip()
+        if not key:
+            return None
+        url = os.getenv("YUANYUAN_AI_BASE_URL", "").strip()
+        if not url.startswith("https://"):
+            raise AIError("使用环境密钥时请指定 HTTPS 服务地址 YUANYUAN_AI_BASE_URL")
+        return _checked_config({
+            "api_key": key, "base_url": url,
+            "model": os.getenv("YUANYUAN_AI_MODEL", "deepseek-v4.1-flash"),
+            "environment": True,
+        })
     path = Path(path)
     if not path.is_file():
         return None
     try:
-        cfg = json.loads(path.read_text(encoding="utf-8")).get("ai") or {}
-    except (json.JSONDecodeError, OSError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
         return None
+    cfg = data.get("ai") if isinstance(data, dict) else None
+    if not isinstance(cfg, dict) or not cfg.get("api_key"):
+        return None
+    cfg.pop("environment", None)
+    return _checked_config(cfg)
+
+
+def _checked_config(cfg: dict) -> dict:
     merged = {**DEFAULT_CONFIG, **cfg}
-    if not merged.get("api_key"):
-        return None
-    try:
-        _validate_url(merged["base_url"])
-    except AIError as e:
-        raise
+    for field in ("api_key", "model"):
+        value = merged[field]
+        if not isinstance(value, str) or not value.strip() or not value.isprintable():
+            raise AIError("AI 密钥或模型名称格式有误")
+        merged[field] = value.strip()
+    if not merged["api_key"].isascii():
+        raise AIError("AI 密钥格式有误")
+    for field in ("max_tokens", "monthly_token_budget", "timeout_s"):
+        try:
+            merged[field] = int(merged[field])
+            if not 1 <= merged[field] <= 2**31 - 1:
+                raise ValueError
+        except (ValueError, TypeError, OverflowError):
+            raise AIError("AI 额度、回复长度和超时必须是正整数") from None
+    _validate_url(merged["base_url"])
     return merged
 
 
@@ -76,8 +115,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 class Provider:
     def __init__(self, cfg: dict):
-        self.cfg = cfg
-        _validate_url(self.cfg["base_url"])  # 启动即校验，配置错了当场报人话
+        self.cfg = _checked_config(cfg)
         self._opener = urllib.request.build_opener(_NoRedirect)
 
     @property
@@ -104,16 +142,25 @@ class Provider:
         )
         try:
             with self._opener.open(req, timeout=int(self.cfg["timeout_s"])) as resp:
-                payload = json.loads(resp.read().decode("utf-8"))
+                limit = 2 * 1024 * 1024
+                raw = resp.read(limit + 1)
+                if len(raw) > limit:
+                    raise AIError("AI 回复过大，请缩短对话后重试")
+                payload = json.loads(raw.decode("utf-8"))
         except urllib.error.HTTPError as e:
-            detail = e.read().decode("utf-8", "ignore")[:160]
-            raise AIError(f"AI 服务返回错误 {e.code}：{detail}") from e
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise AIError(f"连不上 AI 服务：{e}") from e
+            # 网关错误正文可能回显认证头、用户对话，禁止拼接进界面和日志。
+            e.close()
+            raise AIError(f"AI 服务返回错误 {e.code}") from None
+        except (OSError, http.client.HTTPException):
+            raise AIError("连不上 AI 服务，请检查网络后重试") from None
+        except (ValueError, RecursionError):
+            raise AIError("AI 返回格式异常") from None
 
         try:
-            text = payload["choices"][0]["message"]["content"] or ""
-            tokens = int(payload.get("usage", {}).get("total_tokens", 0))
-        except (KeyError, IndexError, TypeError, ValueError) as e:
-            raise AIError(f"AI 返回格式异常：{str(payload)[:160]}") from e
+            text = payload["choices"][0]["message"]["content"]
+            tokens = int((payload.get("usage") or {}).get("total_tokens", 0))
+            if not isinstance(text, str) or not text.strip() or tokens < 0:
+                raise ValueError
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError):
+            raise AIError("AI 返回格式异常") from None
         return text.strip(), tokens

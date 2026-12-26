@@ -52,7 +52,7 @@ def maintain(save, provider) -> list[str]:
     if new_facts:
         facts = (save.get("memory_facts", []) or []) + new_facts
         save.set("memory_facts", facts[-MAX_FACTS:])
-        print(f"[记忆] 记住了 {len(new_facts)} 件事：{new_facts}", flush=True)
+        print(f"[记忆] 记住了 {len(new_facts)} 件事", flush=True)
     return new_facts
 
 
