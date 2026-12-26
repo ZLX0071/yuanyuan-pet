@@ -736,8 +736,15 @@ def main(argv: list[str]) -> int:
         pythonw = Path(sys.executable).with_name("pythonw.exe")
         autostart_cmd = f'"{pythonw if pythonw.is_file() else sys.executable}" "{SOURCE_ROOT / "main.py"}"'
 
+    def persist_settings() -> None:
+        chat_window.set_online(ai_holder["provider"] is not None)
+        persist_reminders()
+        save.set("focus_duration", focus.duration)
+        sync_focus_label()
+
     def open_settings() -> None:
         ctx = {
+            "persist_settings": persist_settings,
             "ai_cfg": settings_ai_cfg,
             "save_ai_cfg": save_ai_cfg,
             "reminders": reminders,
@@ -746,7 +753,7 @@ def main(argv: list[str]) -> int:
             "set_focus_min": lambda m: setattr(focus, "duration", m * 60),
             "get_scale": lambda: pack.scale,
             "apply_scale": apply_scale,
-            "get_autostart": get_autostart,
+            "get_autostart": lambda: get_autostart(autostart_cmd),
             "set_autostart": lambda enabled: set_autostart(enabled, autostart_cmd),
             "get_schedule": lambda: save.get("schedule") or {},
             "save_schedule": lambda data: (save.set("schedule", data), schedule.reload()),
@@ -756,11 +763,7 @@ def main(argv: list[str]) -> int:
             "pack_states": sorted(pack.states),
         }
         dialog = SettingsDialog(ctx)
-        if dialog.exec():
-            chat_window.set_online(ai_holder["provider"] is not None)
-            persist_reminders()
-            save.set("focus_duration", focus.duration)
-            sync_focus_label()
+        dialog.exec()
         refresh_tooltip()
 
     def import_pack_dialog() -> None:

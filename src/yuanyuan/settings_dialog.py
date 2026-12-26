@@ -195,9 +195,21 @@ class SettingsDialog(QDialog):
 
         # ---- 自启 ----
         if sys.platform == "win32":
-            self.cb_autostart = QCheckBox("开机自动启动缘缘")
-            self.cb_autostart.setChecked(self.ctx["get_autostart"]())
+            self.cb_autostart = QCheckBox("登录 Windows 时启动缘缘")
             daily.addWidget(self.cb_autostart)
+            try:
+                startup = self.ctx["get_autostart"]()
+            except OSError:
+                startup = None
+            self._startup = startup
+            self.cb_autostart.setChecked(bool(startup))
+            if startup is None:
+                self.cb_autostart.setEnabled(False)
+                daily.addWidget(QLabel("无法读取启动项，状态未知。其他设置仍可保存。"))
+            elif startup == "other":
+                self.repair_startup = QCheckBox("启动项指向其他位置，保存时改用当前版本")
+                self.cb_autostart.toggled.connect(self.repair_startup.setEnabled)
+                daily.addWidget(self.repair_startup)
         elif sys.platform == "darwin":
             login = QLabel("想开机见到缘缘？在系统设置 → 通用 → 登录项与扩展中添加缘缘应用。")
             login.setWordWrap(True)
@@ -365,7 +377,21 @@ class SettingsDialog(QDialog):
         # 大小
         if abs(self.sp_scale.value() - self.ctx["get_scale"]()) > 1e-6:
             self.ctx["apply_scale"](self.sp_scale.value())
+        # 在可能被系统拒绝的启动项变更之前持久化日常设置。
+        if "persist_settings" in self.ctx:
+            self.ctx["persist_settings"]()
         # 自启
-        if sys.platform == "win32":
-            self.ctx["set_autostart"](self.cb_autostart.isChecked())
+        if sys.platform == "win32" and self._startup is not None:
+            enabled = self.cb_autostart.isChecked()
+            repair = self._startup == "other" and self.repair_startup.isChecked()
+            if enabled != bool(self._startup) or repair:
+                try:
+                    self.ctx["set_autostart"](enabled)
+                except OSError:
+                    self.tabs.setCurrentIndex(0)
+                    self.cb_autostart.setFocus()
+                    QMessageBox.warning(self, "无法更改登录启动项",
+                                        "其他设置已保存。请检查 Windows 启动项权限后重试，"
+                                        "或关闭窗口保留原启动项。")
+                    return
         self.accept()

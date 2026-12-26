@@ -92,8 +92,60 @@ def check_settings() -> None:
     assert ctx["save_schedule"].call_args.args[0]["entries"][0]["duration_s"] == 2.5
     assert ctx["reminders"].items["water"]["next"] == 2110
     ctx["save_ai_cfg"].assert_not_called()
-    if sys.platform != "win32":
+    ctx["set_autostart"].assert_not_called()
+    with patch("yuanyuan.settings_dialog.sys") as platform, patch.object(QMessageBox, "warning") as warning:
+        platform.platform = "win32"
+        ctx["get_autostart"] = Mock(side_effect=PermissionError())
+        denied = SettingsDialog(ctx)
+        denied.show()
+        app.processEvents()
+        assert not denied.cb_autostart.isEnabled()
+        denied._save()
+        assert denied.result() == 1
         ctx["set_autostart"].assert_not_called()
+        ctx["get_autostart"] = lambda: False
+        retry = SettingsDialog(ctx)
+        retry.show()
+        app.processEvents()
+        ctx["persist_settings"] = Mock()
+        retry.sp_focus.setValue(45)
+        retry.rem_widgets["water"][1].setValue(60)
+        retry.cb_autostart.click()
+        ctx["set_autostart"].side_effect = PermissionError()
+        retry._save()
+        ctx["persist_settings"].assert_called_once()
+        ctx["set_focus_min"].assert_called_with(45)
+        assert ctx["reminders"].items["water"]["next"] == 3610
+        assert retry.result() == 0 and retry.isVisible()
+        assert "其他设置已保存" in warning.call_args.args[2]
+        ctx["set_autostart"].side_effect = None
+        retry._save()
+        assert retry.result() == 1
+        ctx["set_autostart"].assert_called_with(True)
+        ctx["set_autostart"].reset_mock()
+        ctx["get_autostart"] = lambda: "other"
+        stale = SettingsDialog(ctx)
+        stale.show()
+        app.processEvents()
+        assert stale.repair_startup.isVisible() and stale.cb_autostart.isChecked()
+        stale.repair_startup.click()
+        stale.reject()
+        ctx["set_autostart"].assert_not_called()
+        keep = SettingsDialog(ctx)
+        keep._save()
+        ctx["set_autostart"].assert_not_called()
+        repair = SettingsDialog(ctx)
+        repair.repair_startup.click()
+        repair._save()
+        ctx["set_autostart"].assert_called_once_with(True)
+        ctx["set_autostart"].reset_mock()
+        disable = SettingsDialog(ctx)
+        disable.cb_autostart.click()
+        assert not disable.repair_startup.isEnabled()
+        disable._save()
+        ctx["set_autostart"].assert_called_once_with(False)
+        ctx["get_autostart"] = lambda: False
+        print("✓ 登录启动状态、读取受限、写入重试、取消、切换目录和关闭")
     ctx["ai_cfg"] = lambda: {"environment": True, "model": "deepseek-v4.1-flash",
                               "api_key": "mock", "base_url": "https://example.invalid/v1"}
     managed = SettingsDialog(ctx)

@@ -4,11 +4,12 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from yuanyuan.runtime_paths import install_pets, profile_root
 from yuanyuan.sense import hooks
+from yuanyuan import autostart
 
 
 class Desktop(unittest.TestCase):
@@ -54,6 +55,25 @@ class Desktop(unittest.TestCase):
         user.write_text("custom")
         install_pets(pack.parent, target)
         self.assertEqual(user.read_text(), "custom")
+
+    def test_login_item(self):
+        command = '"C:/中文 目录/YuanyuanPet.exe"'
+        with patch.object(autostart, "sys", platform="win32"), patch.object(
+                autostart, "winreg", MagicMock(), create=True) as registry:
+            query = registry.QueryValueEx
+            query.return_value = (command, registry.REG_SZ)
+            self.assertIs(autostart.get_autostart(command), True)
+            self.assertEqual(autostart.get_autostart("new"), "other")
+            query.side_effect = FileNotFoundError
+            self.assertIs(autostart.get_autostart(command), False)
+            query.side_effect = PermissionError
+            with self.assertRaises(PermissionError):
+                autostart.get_autostart(command)
+            registry.SetValueEx.assert_not_called()
+            autostart.set_autostart(True, command)
+            self.assertEqual(registry.SetValueEx.call_args.args[-1], command)
+            registry.DeleteValue.side_effect = FileNotFoundError
+            autostart.set_autostart(False, command)
 
     def test_win64_monitor_and_desktop(self):
         api = Mock()
