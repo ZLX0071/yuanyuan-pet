@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import traceback
 from unittest.mock import patch
@@ -204,6 +205,16 @@ def check():
 
 
 if __name__ == '__main__':
+    # Windows 不允许删除仍被应用持有的日志、锁或数据库。
+    if len(sys.argv) == 1:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {k: v for k, v in os.environ.items() if not k.startswith("YUANYUAN_")}
+            env.update(YUANYUAN_PROFILE=tmp, YY_COMPANION_CHILD="1")
+            result = subprocess.run([sys.executable, __file__, "--child"], env=env, timeout=45)
+            raise SystemExit(result.returncode)
+    if sys.argv[1:] != ["--child"] or not os.environ.get("YY_COMPANION_CHILD"):
+        raise SystemExit("请直接运行脚本创建临时存档")
+    tmp = os.environ["YUANYUAN_PROFILE"]
     original = QApplication.exec
     errors = []
 
@@ -220,13 +231,13 @@ if __name__ == '__main__':
         QTimer.singleShot(22000, self.quit)
         return original()
 
-    with tempfile.TemporaryDirectory() as tmp, patch.object(yy, "PROJ_ROOT", Path(tmp)), \
+    with patch.object(yy, "PROJ_ROOT", Path(tmp)), \
             patch("urllib.request.OpenerDirector.open", side_effect=AssertionError("禁止网络")), \
             patch.object(QSystemTrayIcon, "showMessage"), \
             patch.object(yy.ForegroundPoller, "is_fullscreen", return_value=False), \
             patch.object(QApplication, "exec", run), patch.object(yy,"start_hooks",lambda q: None):
         code = yy.main([])
-        logs = ''.join(p.read_text() for p in Path(tmp).glob('data/logs/*.log'))
+        logs = ''.join(p.read_text(encoding="utf-8") for p in Path(tmp).glob('data/logs/*.log'))
         if code or errors or 'Traceback' in logs or '✓ 菜单' not in logs:
             sys.__stderr__.write(logs + ''.join(errors))
             sys.exit(1)
