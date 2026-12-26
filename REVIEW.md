@@ -379,3 +379,11 @@ unset YUANYUAN_AI_API_KEY YUANYUAN_AI_BASE_URL YUANYUAN_AI_MODEL YUANYUAN_AI_TRU
 - [Windows 原生构建 d6b152e](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/51903978722) 通过 21 组离线与 3 组 Windows Qt 检查，包含真实 Win32 调用。EXE 在含空格的中文临时存档目录下连续启动两次，复核面板截图、日志、SQLite 和宠物文件。下载的 [构建附件](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/51903978722/artifacts/17895505007) 为 56,992,403 字节，SHA-256 为 c7818ed4681eb9f255a5523ffbe6b316f390553d702eadb212102715c33f64d3，与上传记录一致。ZIP 校验正常，含 x64 EXE、Qt Windows 插件、7 份宠物清单，无测试数据库或日志。GitHub 附件保留至 2027-01-25。
 - 未验证实体 Windows 电脑多屏缩放、真实锁屏和专注模式通知投递、全局热键及开机启动注册。Windows 未做 Authenticode 签名，Mac 为本地签名，未公证。仅更新开发分支，不发布 Release。
 - Mac 最终复跑 21 组离线检查和 5 组 Cocoa 窗口检查通过。仅 Win32 专属用例在 Mac 跳过，由 Windows 执行。重新构建 Apple Silicon 应用，原件、交付副本均通过 codesign --verify --deep --strict，隔离启动并正常退出。
+
+## 登录启动与日常设置 · d151f1f
+
+复现了读取启动项被拒时表单异常，以及任意保存都会写启动项的风险。现在仅在明确更改登录启动或选择切换到当前路径后写入。读取被拒显示未知，允许保存其他设置。写入被拒前已调用提醒和专注设置持久化，界面支持重试或退出。既有路径不会因单独调整提醒而改变。
+
+同会话对照复核。测试使用注册表替身，覆盖路径相符、路径变化、缺项、权限拒绝、取消、重试和关闭。Qt 离屏窗口 530 × 572 检查了旧路径提示及按钮。Mac 21 组离线与 5 组 Cocoa 回归通过，Win32 专属用例只在 Windows 执行。Apple Silicon 成品重新打包、隔离启动，原件与交付副本通过严格验签。没有修改真实启动项或验证实际登录、组织策略、多屏和锁屏行为。Mac 仅本地签名，Windows 无发行商签名。
+
+[Windows 运行记录](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/51904609998) 通过 21 组离线、3 组原生 Qt 检查和两次 EXE 启动。核对日志中两次启动项交互测试与两次成品运行。[附件](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/51904609998/artifacts/17894873235) SHA-256 与下载副本一致，为 16a12134de292d4c073f047ba4a8327b42c5c428ec4c64c0d52f474712154753。
