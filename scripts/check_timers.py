@@ -1,5 +1,6 @@
 """计时与 ICS 边界回归，全程使用模拟时间和临时日历。"""
 
+from contextlib import closing
 import sys
 import tempfile
 import unittest
@@ -18,10 +19,8 @@ from yuanyuan.sense.reminders import ReminderScheduler, in_dnd
 
 class TimerChecks(unittest.TestCase):
     def test_quiet_calendar_window(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, closing(Save(Path(tmp) / "test.db")) as db:
             folder = Path(tmp)
-            db = Save(folder / "test.db")
-            self.addCleanup(db.close)
             start = datetime(2026, 3, 1, 9)
             (folder / "quiet.ics").write_text("".join(
                 f"BEGIN:VEVENT\nUID:{i}\nSUMMARY:私密{i}\nDTSTART:{stamp}\nEND:VEVENT\n"
@@ -42,6 +41,26 @@ class TimerChecks(unittest.TestCase):
             self.assertFalse(CalendarWatch(folder, save=db).scan(end))
             db.set("calendar_quiet_since", "invalid")
             self.assertFalse(CalendarWatch(folder, save=db).scan(end))
+
+    def test_quiet_cutoff_and_cancellation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            now = datetime(2026, 7, 20, 12)
+            calendar = Path(tmp) / "sample.ics"
+
+            def write(cancel):
+                calendar.write_text("".join(
+                    f"BEGIN:VEVENT\nUID:{i}\nSUMMARY:case{i}\n"
+                    f"DTSTART:{now - timedelta(seconds=delta):%Y%m%dT%H%M%S}\n"
+                    f"STATUS:{'CANCELLED' if cancel and i == 2 else 'CONFIRMED'}\nEND:VEVENT\n"
+                    for i, delta in enumerate((86401, 86400, 1200, 3600, -900, -901))
+                ), encoding="utf-8")
+
+            write(False)
+            watch = CalendarWatch(Path(tmp))
+            watch.defer(now.timestamp() - 172800)
+            watch.refresh(now.timestamp() - 15)
+            write(True)
+            self.assertEqual([t for t, _ in watch.scan(now)], ["case1", "case3", "case4"])
 
     def test_batch_write_retry(self):
         with tempfile.TemporaryDirectory() as tmp:
