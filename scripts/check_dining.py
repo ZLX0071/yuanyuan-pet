@@ -56,7 +56,7 @@ def main(tmp):
         sm._decision_timer.stop()
         pet._anim_timer.stop()
         app.processEvents()
-        geo = pet._current_geo()
+        # Cocoa 可在弹窗关闭后更新桌面可用区域，按各次到达时的工作区核对绝对坐标。
 
         def advance(seconds):
             nonlocal now
@@ -134,7 +134,7 @@ def main(tmp):
                 if corner.meal:
                     break
             assert corner.meal == kind and sm.current == "eat"
-            assert (pet.x(), pet.y()+pet.height()) == corner.target(geo, kind)
+            assert (pet.x(), pet.y()+pet.height()) == corner.target(pet._current_geo(), kind)
             advance(.5)
             assert kind not in corner.scene
             assert life.hydration == 80 and life.hunger == (21 if kind == "water" else 80)
@@ -150,12 +150,12 @@ def main(tmp):
         assert life.hydration == 0 and not corner.idle(now-10, 10)
         life.hydration = 80
         pet.go_home("toy")
-        assert pet.ball.floor == anchors(geo, pet.width(), plan)["toy"].y()
+        assert pet.ball.floor == anchors(pet._current_geo(), pet.width(), plan)["toy"].y()
         advance(2)
         assert sm.current == "play"
         pet.go_home()
         advance(1)
-        bed = anchors(geo, pet.width(), plan)["bed"]
+        bed = anchors(pet._current_geo(), pet.width(), plan)["bed"]
         assert pet.x() == bed.x()-pet.width()//2
         assert pet.geometry().bottom()+1 == bed.y()-round(23*pet.width()/161)
         pet.hide()
