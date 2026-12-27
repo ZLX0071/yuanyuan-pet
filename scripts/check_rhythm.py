@@ -18,7 +18,7 @@ from yuanyuan.engine.portrait import paint_portrait
 
 
 def main():
-    app = QApplication([])
+    app = QApplication.instance()
     pack = load_pack(ROOT / "pets/yuanyuan-silk")
     frames = {key: [QPixmap(str(p)).scaledToWidth(115) for p in st.frame_paths]
               for key, st in pack.states.items()}
@@ -36,9 +36,9 @@ def main():
         sm = StateMachine(pack, frames)
         sm._decision_timer.stop()
         pet = PetWindow(pack, sm)
-        pet._anim_timer.stop()
         pet.place_on(app.primaryScreen())
         pet.show()
+        pet._anim_timer.stop()
         sm.force("idle")
         for cycle, steps in enumerate(timings):
             ms = cycle * 14720
@@ -52,19 +52,35 @@ def main():
         now = 2500.
         sm.force("sleep")
         pet.gait.route.clear()
-        with patch("yuanyuan.engine.pet_window.paint_portrait", wraps=paint_portrait) as draw:
+        # Keep only the pose, never retain the native painter past paintEvent.
+        calls = []
+
+        def trace(painter, pm, state, index, *args, **kwargs):
+            calls.append((state, index))
+            return paint_portrait(painter, pm, state, index, *args, **kwargs)
+
+        with patch("yuanyuan.engine.pet_window.paint_portrait", trace):
             pet.grab()
-            assert not draw.called
+            assert not calls
             sm.subtle_motion = True
             pet.grab()
-            assert draw.call_args.args[2:4] == ("sleep", 0)
-            draw.reset_mock()
+            assert calls[-1] == ("sleep", 0)
+            calls.clear()
             sm.force("walk")
             pet.grab()
-            assert not draw.called
+            assert not calls
         pet.hide()
-    print("通过：60 轮自然停顿、原帧顺序、开关回退、睡眠绘制和起步隔离")
+        pet.deleteLater()
+        sm.deleteLater()
+        from PyQt6.QtCore import QEvent
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    print("通过：60 轮自然停顿、原帧顺序、开关回退、睡眠绘制和起步隔离", flush=True)
 
 
 if __name__ == "__main__":
+    import faulthandler
+    import gc
+    faulthandler.enable()
+    application = QApplication([])
     main()
+    gc.collect()
