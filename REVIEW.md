@@ -439,3 +439,15 @@ unset YUANYUAN_AI_API_KEY YUANYUAN_AI_BASE_URL YUANYUAN_AI_MODEL YUANYUAN_AI_TRU
 - [Windows 最终 CI](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52093932243) 在 b37e3fa 通过 25 组离屏、7 组原生 Qt 检查。EXE 通过两次启动、重复启动召回和中断恢复。[x64 压缩包](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52093932243/artifacts/17969168876) 共 57,028,838 字节，上传 SHA-256 为 538e3e87cb14e94dc360a3a430dbb5d23d27261a30e37953925ba714a0144d5c。未做 Windows 发行商签名或实体机多屏目视检查。
 - 同会话对照验收通过，动作模块由子助手实现和专项验证，主助手复核差异和两端回归。未合并 main 或发布。
 - Windows 下载副本 SHA-256 与上传记录一致，ZIP 逐文件 CRC 通过，根目录含 YuanyuanPet.exe。
+
+## 2026-12-27 · 小衣服与轻扫互动
+
+从 11b00b3 继续，代码 fa0dac9，沿用 codex/mac-daily。右键默认奶油卷毛，点衣橱选小衣服和配色。动作在衣橱预览或菜单栏、托盘点播。启动与复测命令沿用前文。
+
+- 条纹衫、针织衫和背带装共享身体轮廓，使用不同纹理、缝线与细节。按站坐、奔跑、趴睡、低头、拖动和挥爪校准，绘制在配饰下方。两种配色相互独立。原衣橱本地记录新增 body 和 fabric，老穿搭无需迁移，未知衣服退回不穿，兼容已有配饰。
+- 新增挥爪招呼、趴下眯眯和歪头蹭蹭，用现有原画编排。鼠标仅在桌宠窗口内检测，不增加全局监听。坐好后无按键左右往返一次可触发，1.8 秒识别窗口、5 秒冷却。离开、拖动、专注和暂停等路径由 check_gestures 覆盖。
+- check_wardrobe 逐帧比较 3 × 82 种衣服组合的像素、透明通道和顶部保护区。Cocoa 下复制位图可能丢失 sRGB 标签，改为直接比较像素字节。覆盖损坏字段、旧档、Esc、只读失败重试、恢复原装与再次打开。check_fitting 验证桌面、陪伴面板、缩放、托盘。额外离屏 125% 测得原单列布局超出 640 × 640 可用区域，修复后窗口 448 × 572，滚动时保留底部操作。
+- 同会话复核。子助手负责互动和动作专项，主助手负责衣服、界面、集成及验收。隔离数据，无模型调用、用户文件上传或定时任务。旧包 yuanyuan 有实测，仓库没有早期 yuanyuan-3d 素材，额外的 check_gait.py --legacy 无法运行。未覆盖 Windows 多屏实体机和第三方画风的服装适配。
+- Mac 25 组离屏、9 组 Cocoa、成品启动、强制中断恢复和深度严格验签通过。交付副本用隔离的紫色背带装、红色配饰连续两次启动，确认两次截图、配置和退出标记一致。Apple Silicon ZIP 解压复验签名通过，SHA-256 为 d351eccc8c428979d776840a068b7d7b67b5a6fdf948ade9e44bacf73555f78b。本地签名，未做 Apple 公证。
+- [Windows CI](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52095237045) 对 fa0dac9 运行 25 组离屏与 7 组 Windows 原生 Qt 检查，核对日志含两次衣橱、六段点播和轻扫测试。成品 EXE 通过启动、重复启动召回、强制中断后恢复等测试。[Windows x64](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52095237045/artifacts/17970431843) 共 57,037,524 字节，SHA-256 为 6ea029017de5285ab415b9754657809fba2d983abbdc295fb2abc63ed2335fc7。未做发行商签名。
+- 下载副本已核对 SHA-256、逐文件 CRC 和根目录 YuanyuanPet.exe。对照本期目标验收通过。仅更新 GitHub 开发分支，未合并 main 或发布。
