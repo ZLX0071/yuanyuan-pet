@@ -112,11 +112,17 @@ class Visits:
 
     def cancel(self):
         self.welcome_until = 0.
+        if self.chat and self.chat.in_place:
+            self.chat.finish()
         if self.offer or self.home.trip in ROUTES:
             self.stop()
             self.pet.sm.force("idle")
 
     def tick(self):
+        if self.chat and self.chat.in_place:
+            if self.pet.sm._gesture != self.chat.active or not self.allowed():
+                self.chat.finish()
+            return
         if not self.offer and self.home.trip not in ROUTES:
             if self.chatting:
                 self.chat.finish()
@@ -144,7 +150,8 @@ class Visits:
                 self.pet._touch_time = now
             else:
                 self.line = "想靠着你，点我蹭蹭吧。" if self.life.mood < 45 else "想你啦，点我摸摸头吧。"
-                self.pet.sm._start_gesture("nuzzle", now)
+                if not self.chatting or not self.pet.sm._start_gesture("comfort", now):
+                    self.pet.sm._start_gesture("nuzzle", now)
                 self.pet._touch_time = now
             if self.chatting:
                 self.chat.arrived()

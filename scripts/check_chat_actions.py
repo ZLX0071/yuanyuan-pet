@@ -81,6 +81,35 @@ def exercise():
         assert chat.reactions_btn.property("on")
         before = life.as_dict()
         with patch("time.monotonic", lambda: now):
+            menu = qt.findChild(QSystemTrayIcon).contextMenu()
+            daily = next(a.menu() for a in menu.actions() if a.text() == "日常动作")
+            for title, expression in (("靠着陪你", "quiet"), ("探头迎你", "curious"), ("开心撒欢", "joy")):
+                next(a for a in daily.actions() if a.text() == title).trigger()
+                assert sm.expression == expression
+                sm.note_interaction()
+            send("缘缘，你好！")
+            assert sm.expression == "curious" and chat.stop_btn.isVisible() and not home.trip
+            advance(35)
+            chat.stop_btn.click()
+            assert not sm.expression and not visits.chatting
+            send("我今天很开心！")
+            assert sm.expression == "joy" and not visits.offer
+            advance(125)
+            assert not sm.expression and not chat.stop_btn.isVisible()
+            send("你好")
+            assert not sm.gesturing and "刚刚" in chat.reaction_status.text()
+            now += 26
+            for phrase in ("同事很开心", "翻译：你好", "我很开心吗？", "“我回来了”"):
+                send(phrase)
+                assert not sm.expression
+            send("我回来了")
+            assert sm.expression == "curious"
+            visits.quiet = lambda: True
+            advance(2)
+            assert not sm.expression and not visits.chatting
+            visits.quiet = lambda: False
+            assert life.as_dict() == before
+            print("通过：问候、开心、原地收尾、停止、交替限频、引语与免打扰")
             send("你还记得昨天玩过的球吗？")
             assert "2次球" in chat.view.toPlainText()
             assert home.trip == PICKUP and chat.stop_btn.isVisible()
@@ -110,7 +139,7 @@ def exercise():
             print("通过：昨日回忆、取球、避让窗口、叼球、点按追球、计分与限频")
             send("我今天有点累")
             until(lambda: visits.line)
-            assert visits.offer == "cuddle" and sm._gesture == "nuzzle"
+            assert visits.offer == "cuddle" and sm._gesture == "comfort" and sm.expression == "quiet"
             advance(9)
             assert "陪你歇" in chat.view.toPlainText()
             grab(chat, "comfort")
@@ -182,6 +211,8 @@ def exercise():
             print("通过：专注阻止和中断、免打扰、生活角设置、低心情、饥饿、拖动和关闭")
             chat.reactions_btn.click()
             assert save.get(KEY) is False
+            send("我今天很开心")
+            assert not sm.gesturing and not visits.chatting
             now += 30
             send("今天有点累")
             assert not visits.chatting and "陪你歇" in chat.view.toPlainText()

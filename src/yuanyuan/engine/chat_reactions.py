@@ -1,4 +1,5 @@
 """Local chat invitations. No transcript, sentiment profile or model commands."""
+import re
 import sqlite3
 import time
 
@@ -11,6 +12,18 @@ MOVING = {"bring": "缘缘去叼球了", "cuddle": "缘缘过来蹭蹭你", "paw
 READY = {"bring": "点缘缘，一起玩球", "cuddle": "点缘缘，摸摸头", "paw": "点缘缘，握个手"}
 
 
+SCENES = {"greet": "缘缘探头向你挥爪", "celebrate": "缘缘在为你撒欢"}
+
+
+def scene_cue(text):
+    """仅匹配完整短句，避免把否定、引语、疑问或转述当成庆祝。"""
+    phrase = text.strip(" ！!。～~")
+    if re.fullmatch(r"(?:缘缘[，, ]*)?(?:你好|早上好|晚上好|我回来啦|我回来了)[呀啊]?", phrase) or phrase == "缘缘":
+        return "greet"
+    if re.fullmatch(r"(?:缘缘[，, ]*)?(?:我今天|今天我|今天|我)?(?:真|很|好|太|特别|超|挺)?(?:开心|高兴)[啊呀啦了]?", phrase):
+        return "celebrate"
+
+
 class ChatReactions:
     def __init__(self, visits, window, busy):
         self.visits, self.window, self.busy = visits, window, busy
@@ -20,6 +33,7 @@ class ChatReactions:
         self.active = None
         self.until = self.last_start = 0.
         self.previous = None
+        self.scene_times = {}
         self.pending = None
         self.notice = QTimer(window)
         self.notice.setSingleShot(True)
@@ -49,7 +63,13 @@ class ChatReactions:
         self.enabled = enabled
         self.show()
 
+    @property
+    def in_place(self):
+        return self.active in SCENES
+
     def finish(self):
+        if self.in_place and self.pet.sm._gesture == self.active:
+            self.pet.sm.note_interaction()
         self.active = None
         self.show()
 
@@ -121,7 +141,7 @@ class ChatReactions:
         return self.pet._bounded_x(geo.center().x()-width//2, geo)
 
     def start(self, kind):
-        if not self.enabled or kind not in MOVING:
+        if not self.enabled or (kind not in MOVING and kind not in SCENES):
             return
         now = time.monotonic()
         if self.active:
@@ -133,7 +153,8 @@ class ChatReactions:
         if reason:
             self.show(reason)
             return
-        if self.previous == kind and now < self.last_start + 25:
+        if (self.previous == kind and now < self.last_start + 25
+                or now < self.scene_times.get(kind, -1e9) + 25):
             self.show("刚刚回应过啦")
             return
         home, pet = self.home, self.pet
@@ -141,6 +162,15 @@ class ChatReactions:
                 or pet._press_pos is not None or pet._physics.mode != "rest"
                 or pet.sm.current not in ("idle", "walk", "dozy", "sleep", "excited", "look")):
             self.show("等缘缘忙完再试吧")
+            return
+        if kind in SCENES:
+            if pet.gait.route or not pet.sm.play_gesture(kind):
+                self.show("等缘缘坐好再试吧")
+                return
+            self.active = kind
+            self.scene_times[kind] = now
+            self.until = now + 6
+            self.show(SCENES[kind])
             return
         self.active = self.previous = kind
         self.last_start = now

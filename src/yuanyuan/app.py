@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from yuanyuan.ai import memory as pet_memory
 from yuanyuan.ai.shared_chat import SharedChat, destination
-from yuanyuan.engine.chat_reactions import ChatReactions
+from yuanyuan.engine.chat_reactions import ChatReactions, scene_cue
 from yuanyuan.life.chat_cues import cue, offline_line, replay, yesterday_ball_topic
 from yuanyuan.life.recall import local_reply, shared_hint
 from yuanyuan.ai.notes import (NOTE_VIEW_RE, local_note_reply, add_note, due_notes,
@@ -149,7 +149,8 @@ def _make_tray(app: QApplication, actions: dict, reminders: ReminderScheduler,
         menu.addAction("生活角…").triggered.connect(actions["corner"])
         gestures = menu.addMenu("日常动作")
         for key, label in GESTURES.items():
-            gestures.addAction(label).triggered.connect(lambda _, k=key: actions["gesture"](k))
+            if key in actions["available_gestures"]:
+                gestures.addAction(label).triggered.connect(lambda _, k=key: actions["gesture"](k))
         gestures.addSeparator()
         subtle = gestures.addAction("细微动作 · 呼吸与自然停顿")
         subtle.setCheckable(True)
@@ -688,6 +689,8 @@ def _run(argv, app, log_file):
             if not shared:
                 chat_window.append("pet", "刚才的消息没有发送。")
                 return
+        if reactions and reactions.in_place:
+            reactions.stop()
         sm.note_interaction()
         if chat_window.isVisible():  # P1-2：窗口开着走窗口
             chat_window.append("user", text)
@@ -741,7 +744,13 @@ def _run(argv, app, log_file):
                 disclosure = disclosure or response.disclosure
             else:
                 listening.clear()
-            if kind == "stop":
+            scene = scene_cue(text)
+            if scene:
+                reactions.stop()
+                reactions.start(scene)
+                if private or not ai_holder["provider"]:
+                    msg = "你来啦！我一直在等你。" if scene == "greet" else "我也跟着你开心起来啦！"
+            elif kind == "stop":
                 reactions.stop()
                 if not disclosure or private or not ai_holder["provider"]:
                     msg = line or offline_line(kind)
@@ -1138,6 +1147,7 @@ def _run(argv, app, log_file):
                 if not silent["on"] and not fullscreen["on"] and not focus.on:
                     bubble.show_text("细微动作设置仅本次有效，请检查存档。", 4)
 
+        actions["available_gestures"] = sm.gestures
         actions.update(subtle_enabled=lambda: sm.subtle_motion, set_subtle=set_subtle)
         actions.update(journal=open_journal, stroke=remember_stroke)
         actions.update(drink=drink, wardrobe=open_wardrobe, workshop=open_workshop, gesture=gesture, corner=open_corner)

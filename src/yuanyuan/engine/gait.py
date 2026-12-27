@@ -2,6 +2,8 @@
 from bisect import bisect_right
 import math
 
+from .inbetweens import half_step
+
 
 # Silk's painted cycles differ from the procedural rig. Start at frame 2
 # (grounded forepaw), keep atlas order, shorten the similar walk poses 10/11/0.
@@ -29,6 +31,8 @@ class Gait:
         self._contact_origin = 0.
         self.phase = 0.
         self.clip = ""
+        self._halves = {}
+        self._half_index = None
         self.route = []
         self.route_time = 0.
         self.look = 0.
@@ -80,6 +84,7 @@ class Gait:
         return (self.phase - self._contact_origin) % 1
 
     def _travel_index(self, count):
+        self._half_index = None
         if not self.silk or count != 12:
             return round(self.phase * count) % count
         knots = _CONTACTS[self.clip]
@@ -90,6 +95,9 @@ class Gait:
         end, right = knots[i+1] if i+1 < count else (stride, knots[0][1])
         fraction = (x - start) / (end - start)
         self.offset_x = left + (right - left) * fraction
+        if self.sm.subtle_motion and .25 <= fraction < .75:
+            self._half_index = (2+i) % count
+            return self._half_index
         return (2 + i + (fraction >= .5)) % count
 
     def glance(self, target, dt):
@@ -139,5 +147,14 @@ class Gait:
             return frames[round(abs(self.look)*(len(frames)-1))], 1 if self.look>0 else -1
         if self.sm.current == "walk":
             frames = poses(self.clip or "walk")
-            return frames[self._travel_index(len(frames))], direction
+            pm = frames[self._travel_index(len(frames))]
+            if self._half_index is not None:
+                # One cache slot per clip, load and pose. Replace on outfit/size change.
+                slot = self.clip, carrying, self._half_index
+                key, mid = self._halves.get(slot, (None, None))
+                if key != pm.cacheKey():
+                    mid = half_step(pm, self.clip, self._half_index)
+                    self._halves[slot] = pm.cacheKey(), mid
+                pm = mid
+            return pm, direction
         return self.sm.current_pixmap(), 1

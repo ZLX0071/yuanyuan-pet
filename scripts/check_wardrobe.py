@@ -107,9 +107,13 @@ def main(folder):
         assert room.poses[key].isChecked()
         if key in ("run", "sleep", "side"):
             assert room.frame[0] == {"run": "run", "sleep": "sleep", "side": "walk"}[key]
+        shown = set()
         while room.timer.isActive():
+            shown.add(room.frame)
             room.timer.stop()
             room.advance()
+        if key == "run":
+            assert shown == {("run", i) for i in range(24)}
     click(room.poses["side"])
     assert room.frame == ("walk", 0)
     click(room.poses["sleep"])

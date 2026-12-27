@@ -1,0 +1,72 @@
+"""Half-step poses for the cream curl. Distances are in the 484 × 380 rig."""
+from PyQt6.QtCore import QRectF
+from PyQt6.QtGui import QImage, QPainter, QPixmap
+
+from .portrait import _blend, _mask
+
+# One pose between each pair of consecutive drawings, including 11 → 0.
+# Pick the silhouette with the correct leg in front at crossovers. The two
+# foot targets describe the visible hock and wrist, relative to that drawing.
+# (shoulder lift (+down), hind x/y, fore x/y)
+_KEYS = {
+    "walk": (
+        (-2, 8, -5, -3, 3), (-1, 7, -7, -9, 0),
+        (-1, 14, -4, -4, 0), (1, 10, 5, -5, 0),
+        (2, 11, 4, -10, 0), (0, -3, 0, 12, -7),
+        (-2, -4, 0, 16, 2), (-2, -6, 0, 6, 0),
+        (1, -5, 0, 14, -9), (2, -9, 0, -13, 1),
+        (1, -4, 3, -5, 0), (-1, -6, 3, -3, 0),
+    ),
+    "run": (
+        (10, 9, 9, -6, 12), (7, 17, 3, -18, 16),
+        (2, 23, -6, -13, 0), (5, 8, 5, -16, 0),
+        (-6, -8, 0, -8, 0), (-5, 0, 0, 15, 2),
+        (-8, -7, 0, 19, -5), (-9, -9, 0, 11, -7),
+        (-1, -9, -7, 5, -7), (-4, -6, -8, 6, -7),
+        (-5, -5, -6, -4, -3), (6, 4, 10, -2, 5),
+    ),
+}
+
+
+def half_step(pm, clip, index):
+    """Pose one dressed frame. Preserve the original head, grip and accessories."""
+    lift, hind_x, hind_y, fore_x, fore_y = _KEYS[clip][index]
+    source = pm.toImage().convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    source.setDevicePixelRatio(1)
+    w, h = source.width(), source.height()
+    joint_y = 235 if clip == "walk" else 248
+
+    # Split the source in the gap between legs, before moving either paw.
+    gaps = {"walk": (226, 217, 211, 198, 200, 201, 196, 206, 193, 214, 226, 224),
+            "run": (222, 220, 215, 216, 234, 229, 236, 220, 222, 222, 222, 222)}
+    split = round(w*gaps[clip][index]/484)
+
+    def layer(left, right, dx, dy, result=None):
+        if result is None:
+            result = QImage(w, h, source.format())
+            result.fill(0)
+        p = QPainter(result)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.scale(w/484, h/380)
+        p.translate(0, joint_y+lift)
+        length = 366-joint_y
+        p.shear(dx/length, 0)
+        p.scale(484/w, (1+(dy-lift)/length)*380/h)
+        rect = QRectF(left, 0, right-left, h)
+        p.drawImage(rect.translated(0, -joint_y*h/380), source, rect)
+        p.end()
+        return result
+
+    # Blend around the belly and above both knees. Keep one opaque paw at
+    # each contact, never superimpose two different phases of the feet.
+    legs = layer(0, split, hind_x, hind_y)
+    layer(split, w, fore_x, fore_y, legs)
+    body = layer(0, w, 0, lift)
+    # The belly remains continuous even when the paws separate below it.
+    x = gaps[clip][index]
+    seam = _mask(w, h, ((x-10, 0), (x-32, 0)), ((x+10, 0), (x+32, 0)),
+                 ((0, 309), (0, 330)))
+    _blend(legs, body.copy(), seam)
+    _blend(body, legs, _mask(w, h, ((0, joint_y+38), (0, joint_y-18))))
+    body.setDevicePixelRatio(pm.devicePixelRatio())
+    return QPixmap.fromImage(body)

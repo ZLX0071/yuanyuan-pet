@@ -2,7 +2,7 @@
 from functools import lru_cache
 from math import cos, isfinite, sin, tau
 
-from PyQt6.QtCore import QPointF
+from PyQt6.QtCore import QPointF, QRectF
 from PyQt6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPixmap, QRadialGradient
 
 _MODE = QPainter.CompositionMode
@@ -30,11 +30,14 @@ def _mask(width, height, *ramps):
 
 
 @lru_cache(maxsize=8)
-def _head_mask(width, height):
+def _head_mask(width, height, expressive):
     # Let the ears clear the shoulders, while blending the collar higher up.
     mask = _mask(width, height, ((0, 218), (0, 248))).copy()
-    collar = _mask(width, height, ((0, 218), (0, 177)),
-                   ((194, 0), (172, 0)), ((303, 0), (325, 0)))
+    # Extra lean can otherwise duplicate the edge of a shirt under the ears.
+    collar = (_mask(width, height, ((0, 191), (0, 174)),
+                    ((166, 0), (143, 0)), ((332, 0), (352, 0))) if expressive else
+              _mask(width, height, ((0, 218), (0, 177)),
+                    ((194, 0), (172, 0)), ((303, 0), (325, 0))))
     p = QPainter(mask)
     p.setCompositionMode(_MODE.CompositionMode_DestinationOut)
     p.drawImage(0, 0, collar)
@@ -42,7 +45,7 @@ def _head_mask(width, height):
     return mask
 
 
-def _layers(width, height, sleeping, tilt):
+def _layers(width, height, sleeping, tilt, expressive):
     def mask(*ramps):
         return _mask(width, height, *ramps)
 
@@ -52,7 +55,7 @@ def _layers(width, height, sleeping, tilt):
         left = mask(((207, 0), (267, 0)), ((0, 269), (0, 202)))
         right = mask(((424, 0), (378, 0)), ((0, 264), (0, 210)))
     else:
-        head = _head_mask(width, height)
+        head = _head_mask(width, height, expressive)
         left = mask(((159, 0), (206, 0)), ((0, 157+tilt), (0, 89+tilt)))
         right = mask(((344, 0), (296, 0)), ((0, 157-tilt), (0, 89-tilt)))
     return mask(((0, 253 if sleeping else 265), (0, 321))), head, left, right
@@ -86,10 +89,40 @@ _CHEEKS = (((205, 143), (303, 130)), ((201, 143), (296, 135)),
            ((201, 141), (296, 132)))
 
 
-def _expression(source, state, index, lift, stroke):
+def _eyes(source, lights, expression):
+    """Reshape the original iris and lids together, feathering into the fur."""
+    sx, sy = {"quiet": (1., .72), "joy": (1.03, .84), "curious": (1.12, 1.14)}[expression]
+    w, h = source.width()/484, source.height()/380
+    radius = 27
+    patch = QImage(round(2*radius*w), round(2*radius*h), source.format())
+    edge = QRadialGradient(0, 0, radius)
+    edge.setColorAt(.59, QColor(0, 0, 0))
+    edge.setColorAt(1, QColor(0, 0, 0, 0))
+    for side, (x, y) in zip((-1, 1), lights):
+        # Highlights sit just above and to the inside of each eye.
+        cx, cy = (x + 3*side)*w, (y + 6)*h
+        rx, ry = radius*w/sx, radius*h/sy
+        patch.fill(0)
+        p = QPainter(patch)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.drawImage(QRectF(patch.rect()), source, QRectF(cx-rx, cy-ry, 2*rx, 2*ry))
+        p.setCompositionMode(_MODE.CompositionMode_DestinationIn)
+        p.translate(patch.width()/2, patch.height()/2)
+        p.scale(patch.width()/(2*radius), patch.height()/(2*radius))
+        p.fillRect(-radius, -radius, 2*radius, 2*radius, edge)
+        p.end()
+        p = QPainter(source)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.drawImage(QPointF(cx-patch.width()/2, cy-patch.height()/2), patch)
+        p.end()
+
+
+def _expression(source, state, index, lift, stroke, expression):
     """Keep painted highlights and warmth attached to the moving face."""
     lights = _LIGHTS[state][index]
     warmth = .7 + .3*lift if state == "pet" else abs(stroke)
+    if expression == "joy":
+        warmth = max(warmth, 1.15 + .15*lift)
     if not lights and not warmth:
         return
     p = QPainter(source)
@@ -116,10 +149,12 @@ def _expression(source, state, index, lift, stroke):
             p.fillRect(-23, -23, 46, 46, blush)
             p.restore()
     p.end()
+    if lights and expression and source.width() >= 20:
+        _eyes(source, lights, expression)
 
 
 def paint_portrait(painter: QPainter, pm: QPixmap, state: str, index: int, t: float,
-                   stroke: float = 0.) -> bool:
+                   stroke: float = 0., expression: str = "") -> bool:
     """Draw a pre-dressed silk frame relative to its bottom centre. Stroke is signed in unmirrored coordinates."""
     count = {"idle": 8, "pet": 7, "sleep": 1}.get(state, 0)
     if (not isinstance(index, int) or not 0 <= index < count
@@ -127,8 +162,10 @@ def paint_portrait(painter: QPainter, pm: QPixmap, state: str, index: int, t: fl
             or not isfinite(t) or abs(pm.width()/pm.height() - 484/380) > .03):
         return False
     sleeping = state == 'sleep'
+    if sleeping or expression not in ("quiet", "joy", "curious"):
+        expression = ""
     tilt = {4: 9, 5: 18}.get(index, 0)
-    body, head, left, right = _layers(pm.width(), pm.height(), sleeping, tilt)
+    body, head, left, right = _layers(pm.width(), pm.height(), sleeping, tilt, bool(expression))
     phase = tau*t/(4.6 if sleeping else 3.35)
     breath = .5 - .5*cos(phase)
     lift = .5 - .5*cos(phase-.32)
@@ -139,7 +176,7 @@ def paint_portrait(painter: QPainter, pm: QPixmap, state: str, index: int, t: fl
     source = pm.toImage().convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
     source.setDevicePixelRatio(1)
     if not sleeping:
-        _expression(source, state, index, lift, stroke)
+        _expression(source, state, index, lift, stroke, expression)
 
     def draw(x, y, dx, dy, angle, sx=1., sy=1., parent=None):
         layer = QImage(source.size(), source.format())
@@ -159,18 +196,39 @@ def paint_portrait(painter: QPainter, pm: QPixmap, state: str, index: int, t: fl
         p.end()
         return layer
 
+    ear_angle = ear_drop = 0.
     if sleeping:
         chest = draw(151, 310, 0, 0, 0, 1+.019*breath, 1+.045*breath)
         x, y, dx, dy, roll = 338, 294, .35*sway, -1.25*lift, .28*sway
         roots = ((234, 226), (388, 226))
     else:
         # Shift weight through the shoulders, keeping the paws planted.
-        chest = draw(249, 308, 0, 0, .95*stroke+.20*nuzzle,
-                     1+.035*breath, 1+.029*breath-.012*abs(stroke))
         x, y = 251, 144
         dx = 1.45*sway + .8*nuzzle + 6.5*stroke
         dy = -3.1*lift + 1.25*nuzzle + 3*abs(stroke)
         roll = 1.05*sway + .85*nuzzle + 4*stroke
+        shoulder = .95*stroke + .20*nuzzle
+        rise = .029*breath - .012*abs(stroke)
+        if expression == "quiet":
+            dy += 6 + lift
+            rise -= .023
+            ear_angle, ear_drop = -2., 4.
+        elif expression == "joy":
+            bounce = .5 - .5*cos(phase*2)
+            # The upturned chin drawing has less room above its beret.
+            limit = -2.5 + 3*abs(stroke) if state == "pet" and index == 3 else -5.
+            dy = max(limit, dy - 2 - 2.5*bounce)
+            rise += .019 + .015*bounce
+            ear_angle, ear_drop = 4 + 3*bounce, -3.
+        elif expression == "curious":
+            # The hand takes precedence when leaning into a stroke.
+            lean = (1 - abs(stroke)) * (1 - tilt/36)
+            roll -= 6*lean
+            dx -= 4*lean
+            shoulder -= 2*lean
+            rise += .018
+            ear_angle, ear_drop = 2., -5.
+        chest = draw(249, 308, 0, 0, shoulder, 1+.035*breath, 1+rise)
         roots = ((178, 111+tilt), (316, 111-tilt))
 
     # The muzzle moves rigidly. Only the ear tips swing relative to the skull.
@@ -180,7 +238,7 @@ def paint_portrait(painter: QPainter, pm: QPixmap, state: str, index: int, t: fl
         lag = sin(phase-.72+side*.17)
         drop = (.5+.5*lag) * (.65 if sleeping else 1.8)
         swing = side*lag*(.55 if sleeping else 1.45) - .55*nuzzle - 2*stroke
-        tip = draw(u, v, 0, 0, swing, 1, 1+drop/105, pose)
+        tip = draw(u, v, 0, 0, swing-side*ear_angle, 1, 1+(drop+ear_drop)/105, pose)
         _blend(face, tip, ear)
     _blend(chest, face, head)
     frame = QImage(source)

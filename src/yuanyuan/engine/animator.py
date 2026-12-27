@@ -9,7 +9,7 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtGui import QPixmap
 
 from ..content.models import Behavior, PetPack
-from .motion import CLIPS, GESTURES as GESTURES, available_gestures, idle_timing
+from .motion import CLIPS, EXPRESSIONS, GESTURES as GESTURES, available_gestures, idle_timing
 
 EVENT_TRIGGERS = {"click", "double_click", "drag_start", "drag_end"}
 AUTO_TRIGGERS = {"random", "idle_time", "stat"}
@@ -36,10 +36,11 @@ class StateMachine(QObject):
         self._last_auto = 0.0
         self.focus = None     # FocusTimer（M4.5 专注陪伴）：非 None 且 on 时不做自动决策
         self.gestures = available_gestures(pack, pixmaps)
+        self._spontaneous = tuple(k for k in self.gestures if k not in EXPRESSIONS)
         self.subtle_motion = pack.path.name == "yuanyuan-silk"
         self._idle_cycle = None
         self._gesture = None
-        self._next_gesture = self._frame_t0 + random.uniform(55, 95) if self.gestures else float("inf")
+        self._next_gesture = self._frame_t0 + random.uniform(55, 95) if self._spontaneous else float("inf")
         self._decision_timer = QTimer(self)
         self._decision_timer.timeout.connect(self._tick)
         self._decision_timer.start(100)  # 10Hz 决策
@@ -48,6 +49,10 @@ class StateMachine(QObject):
     @property
     def gesturing(self) -> bool:
         return self._gesture is not None
+
+    @property
+    def expression(self) -> str:
+        return EXPRESSIONS.get(self._gesture, "")
 
     def play_gesture(self, key: str) -> bool:
         """手动点播计作一次交互，自动小动作不延后打盹。"""
@@ -78,6 +83,8 @@ class StateMachine(QObject):
                 if ms < duration:
                     return self.pixmaps[name][index]
                 ms -= duration
+        if self.expression:
+            self._last_auto = now
         self._gesture = None
         self._frame_t0 = now
         return None
@@ -134,7 +141,7 @@ class StateMachine(QObject):
         if self.focus is not None and self.focus.on:
             return  # 专注模式不打扰
         now = time.monotonic()
-        if self._behavior_until is not None or not self._dwell_ok(now):
+        if self.gesturing or self._behavior_until is not None or not self._dwell_ok(now):
             return
         for b in self.pack.behaviors:
             if (b.trigger.type == "sense" and b.trigger.params.get("event") == name
@@ -191,9 +198,9 @@ class StateMachine(QObject):
                 if self._stat_met(b.trigger.params) and self._can_fire(b):
                     self.fire(b)
                     return
-        if (self.current == "idle" and now >= self._next_gesture
+        if (self._spontaneous and self.current == "idle" and now >= self._next_gesture
                 and now - self._last_interaction >= 25):
-            self._start_gesture(random.choice(self.gestures), now)
+            self._start_gesture(random.choice(self._spontaneous), now)
 
     def _can_fire(self, b: Behavior) -> bool:
         if self._locked:

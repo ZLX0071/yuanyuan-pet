@@ -355,6 +355,10 @@ class PetWindow(QWidget):
         interval = 33 if active else (200 if self.sm.current == "sleep" else 125)
         if len(self.sm.pixmaps[self.sm.current]) > 1 and state.fps > 0:
             interval = min(interval, max(33, int(1000 / state.fps)))
+        # Only raise the refresh budget during travel. The rest and sleep
+        # timers stay coarse, and the pose still depends on actual distance.
+        if self.gait.silk and self.sm.subtle_motion and self.sm.current == "walk" and not self.gait.route:
+            interval = 16
         if interval != self._anim_timer.interval():
             self._anim_timer.setInterval(interval)
         self.update()
@@ -446,7 +450,8 @@ class PetWindow(QWidget):
                 if source.cacheKey() != pm.cacheKey():
                     continue
                 if pose in ("idle", "pet", "sleep"):
-                    return paint_portrait(painter, pm, pose, i, t, stroke=self._lean(now)*face)
+                    return paint_portrait(painter, pm, pose, i, t, stroke=self._lean(now)*face,
+                                          expression=self.sm.expression)
                 if pose == "excited":
                     return i == 0 and paint_body(painter, pm, "bow", t*2.6)
                 if pose == "shake":

@@ -13,14 +13,14 @@ from PyQt6.QtGui import QImage, QPainter, QPixmap
 from PyQt6.QtWidgets import QApplication
 
 from yuanyuan.engine.outfit import Outfit, decorate
-from yuanyuan.engine.portrait import paint_portrait
+from yuanyuan.engine.portrait import _expression, paint_portrait
 
 app = QApplication([])
 sprites = ROOT / "pets/yuanyuan-silk/sprites"
 fmt = QImage.Format.Format_ARGB32_Premultiplied
 
 
-def render(pm, state, index, t, mirror=False, expected=True, stroke=0.):
+def render(pm, state, index, t, mirror=False, expected=True, stroke=0., expression=""):
     frame = QImage(pm.size(), fmt)
     frame.fill(0)
     frame.setColorSpace(pm.toImage().colorSpace())
@@ -32,7 +32,7 @@ def render(pm, state, index, t, mirror=False, expected=True, stroke=0.):
         p.scale(-1, 1)
     transform = p.transform()
     try:
-        result = paint_portrait(p, pm, state, index, t, stroke=stroke)
+        result = paint_portrait(p, pm, state, index, t, stroke=stroke, expression=expression)
         assert result is expected, (state, index, t)
         assert p.transform() == transform
     finally:
@@ -51,8 +51,17 @@ def check(pm, state, index):
     assert render(pm, state, index, 0.) == a
     left, right = (render(pm, state, index, 1.0, stroke=d) for d in (-1, 1))
     assert (left == right) == (state == "sleep")
+    moods = [render(pm, state, index, 0., expression=e) for e in ("quiet", "joy", "curious")]
+    if state == "sleep":
+        assert moods == [a]*3
+    else:
+        for x, y, rw, rh in ((176, 90, 138, 87), (115, 139, 65, 71), (204, 249, 76, 39)):
+            region = tuple(round(v*w/484) for v in (x, y, rw, rh))
+            variants = [frame.copy(*region) for frame in (a, *moods)]
+            assert all(v not in variants[:i] for i, v in enumerate(variants)), (state, index, w, x)
+    assert render(pm, state, index, 0.) == a and pm.cacheKey() == key
     assert original == pm.toImage().convertToFormat(fmt)
-    for frame in (a, b, left, right):
+    for frame in (a, b, left, right, *moods):
         assert frame.copy(*feet) == original.copy(*feet), (state, index, w)
         for x in range(198, 299, 10):
             for y in range(222, 317, 6):
@@ -77,6 +86,27 @@ for state, count in (("idle", 8), ("pet", 7), ("sleep", 1)):
     print(f"✓ {state} × {count} 原画和穿戴、原尺寸及 1×/2×、固定足爪、透明边缘和内层覆盖")
 
 raw = QPixmap(str(sprites / "idle/00.png"))
+print("✓ 三种表情的脸、垂耳、肩胸各异，取消立即复位，睡姿保持原样")
+assert render(raw, "idle", 0, 1., expression="unknown") == render(raw, "idle", 0, 1.)
+for mood in ("quiet", "joy", "curious"):
+    face = render(raw, "idle", 0, 1., stroke=-.7, expression=mood)
+    assert face.mirrored(True, False) == render(raw, "idle", 0, 1., True, stroke=-.7, expression=mood)
+    for index in (0, 2):
+        image = QPixmap(str(sprites / f"idle/{index:02}.png")).toImage().convertToFormat(fmt)
+        original = image.copy()
+        _expression(image, "idle", index, .5, 0., mood)
+        eyes = (196, 104, 40, 28)
+        assert (image.copy(*eyes) == original.copy(*eyes)) == (index == 2)
+# The highest hat must stay on the canvas, including between key poses.
+hat = decorate(QPixmap(str(sprites / "pet/03.png")), "pet", 3, Outfit("cap"))
+hat = hat.scaledToWidth(135, Qt.TransformationMode.SmoothTransformation)
+for tick in range(27):
+    for stroke in (-1., 0., 1.):
+        frame = render(hat, "pet", 3, tick/4, stroke=stroke, expression="joy")
+        assert all(frame.pixel(x, 0) == 0 for x in range(frame.width())), (tick, stroke)
+print("✓ 闭眼不补光，睁眼形态变化，仰头抚摸的帽顶未裁切")
+
+
 # Track the dark nose independently from the fur, across a complete sway cycle.
 def nose(frame, offset=0):
     points = [(x, y) for y in range(124, 155) for x in range(231+offset, 274+offset)

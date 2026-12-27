@@ -3,13 +3,15 @@ from dataclasses import replace
 import sqlite3
 
 from PyQt6.QtCore import Qt, QTimer, QSize
-from PyQt6.QtGui import QColor, QIcon, QPixmap
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPushButton,
                              QVBoxLayout, QButtonGroup, QScrollArea, QWidget,
                              QComboBox, QToolButton, QSizePolicy)
 
 from .looks import FAVORITES, LOOKS, change_favorite, describe, favorites
-from .motion import CLIPS, GESTURES
+from .inbetweens import half_step
+from .motion import CLIPS, EXPRESSIONS, GESTURES
+from .portrait import paint_portrait
 from .clothes import BODY
 from .outfit import HEAD, NECK, DYES, Outfit, decorate
 
@@ -104,7 +106,8 @@ class Wardrobe(QDialog):
         self.poses = {}
         self.pose_group = QButtonGroup(self)
         for group in ({"front": "正面", "side": "侧身", "run": "小跑", "sleep": "小睡"},
-                      dict(list(GESTURES.items())[:4]), dict(list(GESTURES.items())[4:])):
+                      dict(list(GESTURES.items())[:4]), dict(list(GESTURES.items())[4:8]),
+                      {key: GESTURES[key] for key in EXPRESSIONS}):
             controls = row(preview)
             for key, name in group.items():
                 b = button(controls, name, lambda _, k=key: self.play(k))
@@ -320,6 +323,7 @@ class Wardrobe(QDialog):
     def play(self, key):
         self.timer.stop()
         self.poses[key].setChecked(True)
+        self._expression = EXPRESSIONS.get(key, "")
         still = {"sleep": ("sleep", 0), "front": ("idle", 0), "side": ("walk", 0)}
         if key in still:
             self.frame = still[key]
@@ -327,12 +331,14 @@ class Wardrobe(QDialog):
             return
         steps = CLIPS.get(key)
         if key == "run":
-            steps = [("run", i, 70) for i in range(12)] * 3
+            steps = [("run", i, 35) for i in range(24)] * 3
         self.steps = iter(steps)
         self.advance()
 
     def advance(self):
         state, idx, duration = next(self.steps, ("idle", 0, 0))
+        if not duration:
+            self._expression = ""
         self.frame = (state, idx)
         self.draw()
         if duration:
@@ -342,8 +348,21 @@ class Wardrobe(QDialog):
 
     def draw(self):
         state, idx = self.frame
+        middle = state == "run" and idx % 2
+        if state == "run":
+            idx //= 2
         pm = QPixmap(str(self.pack.states[state].frame_paths[idx]))
         pm = decorate(pm, state, idx, self.draft)
+        if middle:
+            pm = half_step(pm, state, idx)
+        elif getattr(self, "_expression", "") and state in ("idle", "pet"):
+            preview = QPixmap(pm.size())
+            preview.fill(Qt.GlobalColor.transparent)
+            p = QPainter(preview)
+            p.translate(pm.width()/2, pm.height())
+            paint_portrait(p, pm, state, idx, 0., expression=self._expression)
+            p.end()
+            pm = preview
         ratio = self.devicePixelRatioF()
         pm = pm.scaledToHeight(round((self.stage.height()-4) * ratio), Qt.TransformationMode.SmoothTransformation)
         pm.setDevicePixelRatio(ratio)

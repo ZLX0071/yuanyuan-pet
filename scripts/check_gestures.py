@@ -43,6 +43,7 @@ def main():
         assert set(sm.gestures) == GESTURES.keys()
         origin = pet.pos()
         examples = {
+            "comfort": ("settle", 4), "greet": ("shake", 0), "celebrate": ("excited", 3),
             "stretch": ("excited", 0), "sniff": ("pet", 3), "peek": ("rise", 3),
             "thanks": ("idle", 5), "savor": ("pet", 3),
             "wave": ("shake", 0), "nap": ("settle", 4), "nuzzle": ("pet", 5),
@@ -52,9 +53,14 @@ def main():
             start = now
             assert sm.play_gesture(key) and not sm.play_gesture(key)
             seen = set()
-            for i in range(48):
+            scenes = {"comfort": ("quiet", 4.8), "greet": ("curious", 3.6), "celebrate": ("joy", 4.)}
+            expression, duration = scenes.get(key, ("", 2.9))
+            assert sm.expression == expression
+            for i in range(int(duration * 16) + 2):
                 now = start + i / 16
                 sm._tick()
+                if key in scenes:
+                    assert sm.expression == (expression if i/16 < duration else "")
                 pm, facing = pet.gait.sample(now, 1)
                 assert facing == 1 and sm.current == "idle"
                 assert not pm.isNull()
@@ -64,11 +70,11 @@ def main():
             assert len(seen) >= 5 and frames[pose][index].cacheKey() in seen
             assert pet.pos() == origin and not sm.gesturing
             assert sm.current_pixmap().cacheKey() == frames["idle"][0].cacheKey()
-        print("通过：八段点播、关键帧缓存、原地播放、恢复坐姿、拒绝重复点播")
-        assert sm.play_gesture("stretch")
+        print("通过：十一段点播、关键帧缓存、原地播放、恢复坐姿、拒绝重复点播")
+        assert sm.play_gesture("comfort")
         sm.focus.restore({"deadline": 800}, now)
         sm._tick()
-        assert not sm.gesturing and not sm.play_gesture("peek")
+        assert not sm.gesturing and not sm.expression and not sm.play_gesture("peek")
         now += 96
         assert sm.focus.pause(now)
         sm._tick()
@@ -79,7 +85,7 @@ def main():
         assert not sm.gesturing
         now += 26
         sm._tick()
-        assert sm.gesturing
+        assert sm.gesturing and not sm.expression
         now += 50
         sm._tick()
         assert not sm.gesturing
@@ -88,7 +94,7 @@ def main():
         assert sm.current == "dozy"  # 自动播放不推迟打盹
         print("通过：专注与暂停抑制、交互冷却、低频自动、按时打盹")
         sm.on_event("click")
-        assert sm.play_gesture("peek")
+        assert sm.play_gesture("celebrate")
         sm.on_event("drag_start")
         assert sm.current == "drag" and not sm.gesturing and not sm.play_gesture("peek")
         sm.on_event("drag_end")
@@ -104,7 +110,7 @@ def main():
         old_pet = PetWindow(old_pack, legacy)
         old_pet.show()
         assert not old_pet.grab().isNull() and not old_pet.toolTip()
-        assert not legacy.gestures and not legacy.play_gesture("nuzzle")
+        assert not legacy.gestures and not legacy.play_gesture("comfort") and not legacy.expression
         old_pet.hide()
         assert "nuzzle" not in StateMachine(pack, {**frames, "pet": frames["pet"][:4]}).gestures
         pet.restore_position(app.primaryScreen())

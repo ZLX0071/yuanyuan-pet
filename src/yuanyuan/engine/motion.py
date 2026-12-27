@@ -4,10 +4,35 @@ GESTURES = {
     "stretch": "伸个懒腰", "sniff": "抬头闻闻", "peek": "探头张望",
     "thanks": "抬爪道谢", "wave": "挥爪招呼", "nap": "趴下眯眯", "nuzzle": "歪头蹭蹭",
     "savor": "眯眼回味",
+    "comfort": "靠着陪你", "greet": "探头迎你", "celebrate": "开心撒欢",
 }
 
 # 姿势、帧号、停留毫秒。动作以坐姿收尾，不触发行走位移或互动奖励。
+EXPRESSIONS = {"comfort": "quiet", "greet": "curious", "celebrate": "joy"}
 CLIPS = {
+    "comfort": (
+        ("pet", 4, 180), ("pet", 5, 470), ("pet", 4, 160),
+        ("idle", 1, 100), ("idle", 2, 290), ("idle", 1, 110),
+        ("settle", 0, 160), ("settle", 1, 200), ("settle", 2, 200),
+        ("settle", 3, 540), ("settle", 4, 1050), ("settle", 3, 440),
+        ("settle", 2, 230), ("settle", 1, 210), ("idle", 0, 460),
+    ),
+    "greet": (
+        ("look", 1, 130), ("look", 2, 150), ("look", 3, 470),
+        ("look", 2, 140), ("look", 1, 115), ("idle", 0, 165),
+        ("idle", 4, 150), ("shake", 2, 180), ("shake", 1, 140),
+        ("shake", 0, 300), ("shake", 1, 190), ("shake", 0, 400),
+        ("shake", 1, 155), ("shake", 2, 145), ("idle", 4, 160),
+        ("idle", 1, 95), ("idle", 2, 120), ("idle", 1, 95), ("idle", 0, 300),
+    ),
+    "celebrate": (
+        ("excited", 1, 170), ("excited", 2, 130), ("excited", 3, 290),
+        ("settle", 2, 125), ("excited", 0, 425), ("settle", 2, 120),
+        ("excited", 3, 215), ("settle", 2, 135), ("excited", 0, 540),
+        ("settle", 2, 180), ("settle", 1, 145), ("pet", 4, 120),
+        ("pet", 1, 95), ("pet", 2, 115), ("pet", 0, 135), ("pet", 3, 460),
+        ("pet", 0, 130), ("pet", 2, 110), ("pet", 1, 100), ("idle", 0, 260),
+    ),
     "thanks": (
         ("idle", 1, 110), ("idle", 2, 195), ("idle", 1, 105), ("idle", 4, 140),
         ("shake", 2, 130), ("shake", 1, 145), ("shake", 0, 480),

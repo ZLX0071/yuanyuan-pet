@@ -120,26 +120,69 @@ if silk:
         pm, direction = gait.sample(t, face, carrying)
         return pm.cacheKey(), direction, gait.offset_x
 
+    from yuanyuan.engine.inbetweens import half_step
+
+    def expanded(gait, clip):
+        gait.switch("idle", "walk", 0, 1)
+        gait.clip = clip
+        points = [x for x, _ in _CONTACTS[clip]]
+        samples = []
+        for i, (a, b) in enumerate(zip(points, points[1:] + [gait.STRIDE[clip]])):
+            idx = (2+i) % 12
+            samples.append((a, frames[clip][idx].cacheKey()))
+            gait.phase = (a+b)/2/gait.STRIDE[clip]
+            mid, _ = gait.sample(1, 1)
+            assert mid.toImage() == half_step(frames[clip][idx], clip, idx).toImage()
+            assert mid.toImage() != frames[clip][idx].toImage()
+            assert mid.toImage() != frames[clip][(idx+1)%12].toImage()
+            assert mid.cacheKey() == gait.sample(2, -1)[0].cacheKey()
+            samples.append(((a+b)/2, mid.cacheKey()))
+        assert len(set(key for _, key in samples)) == 24
+        return samples
+
     for clip in ("walk", "run"):
+        order = [key for _, key in expanded(gait, clip)]
         gait.switch("idle", "walk", 0, 1)
         observed = []
         for x in range(1, math.ceil(gait.STRIDE[clip])+1):
             gait.advance(1, 484, clip)
             key, face, offset = pose(1)
-            idx = keys[clip].index(key)
+            idx = order.index(key)
             assert face == 1 and abs(offset) <= 10
             if not observed or idx != observed[-1]:
                 observed.append(idx)
-        assert observed == list(range(2, 12)) + [0, 1, 2], observed
+        assert observed == list(range(24)) + [0], observed
         # A stationary change of speed must not cycle the legs or swap art.
         gait.advance(74, 484, clip)
         frozen = pose(1)
         other = "run" if clip == "walk" else "walk"
         gait.advance(0, 484, other)
         assert pose(10) == frozen
-        gait.advance(-1, 115, other)
+        gait.advance(-1, 484, other)
         assert pose(10, -1)[:2] == (keys[other][2], -1)
-        assert math.isclose(gait.contact_phase, 484 / 115 / gait.STRIDE[other])
+        assert math.isclose(gait.contact_phase, 1 / gait.STRIDE[other])
+
+        # Verify the actual dressed cache and the old cadence opt-out.
+        gait.switch("idle", "walk", 0, 1)
+        gait.clip = clip
+        gait.phase = _CONTACTS[clip][1][0] / 2 / gait.STRIDE[clip]
+        first = pose(1)[0]
+        sm.subtle_motion = False
+        assert pose(1)[0] in keys[clip]
+        sm.subtle_motion = True
+        dressed = [carry_frame(QPixmap(str(path)), clip, i)
+                   for i, path in enumerate(pack.states[clip].frame_paths)]
+        for pm in dressed:
+            pm.setDevicePixelRatio(2)
+        with patch.dict(sm.pixmaps, {"carry_"+clip: dressed}):
+            carried_mid, _ = gait.sample(1, 1, True)
+            assert carried_mid.devicePixelRatio() == 2
+            assert carried_mid.toImage() == half_step(dressed[2], clip, 2).toImage()
+            assert pose(1)[0] == first
+        with patch.dict(sm.pixmaps, {clip: dressed}):
+            assert pose(1)[0] != first
+        assert gait.sample(1, 1)[0].width() == 115
+    print("✓ 双向 24 姿势、叼球、换装缓存替换、2× 及原帧回退")
 
     # Probe opaque pixels across the front paw. Measure actual travel of
     # the planted paw between successive contact keys in desktop points.
@@ -179,9 +222,13 @@ if silk:
 # Sample the actual rendered key at every preset and age. Quantisation
 # cannot exceed half of the longest interval between adjacent keys.
 for clip, stride in pet.gait.STRIDE.items():
-    indices = {pm.cacheKey(): i for i, pm in enumerate(frames[clip])}
-    positions = ([x for x, _ in _CONTACTS[clip]] if silk
-                 else [i * stride / count for i in range(count)])
+    if silk:
+        samples = expanded(pet.gait, clip)
+        positions = [x for x, _ in samples]
+        indices = {key: i for i, (_, key) in enumerate(samples)}
+    else:
+        indices = {pm.cacheKey(): i for i, pm in enumerate(frames[clip])}
+        positions = [i * stride / count for i in range(count)]
     longest = max(b-a for a, b in zip(positions, positions[1:] + [stride]))
     worst = 0
     for scale in (.23, .28, .36):
@@ -196,7 +243,7 @@ for clip, stride in pet.gait.STRIDE.items():
                     assert face == facing
                     assert abs((i/length - pet.gait.phase + .5) % 1 - .5) < 1e-6
                     idx = indices[pm.cacheKey()]
-                    phase = positions[(idx-2) % count if silk else idx] / stride
+                    phase = positions[idx] / stride
                     residual = abs((i/length - phase + .5) % 1 - .5) * length
                     assert residual <= longest * width / 484 / 2 + 1e-6
                     worst = max(worst, residual)
