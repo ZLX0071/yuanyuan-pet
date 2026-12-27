@@ -2,7 +2,7 @@
 from datetime import date, timedelta
 import sqlite3
 
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel,
                              QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
@@ -96,6 +96,8 @@ def habit(journal):
 
 
 class JournalDialog(QDialog):
+    privacy_changed = pyqtSignal()
+
     def __init__(self, life):
         super().__init__()
         self.life = life
@@ -168,7 +170,7 @@ class JournalDialog(QDialog):
         self.message = label("", "day", True)
         self.message.hide()
         box.addWidget(self.message)
-        self.info = label("只在本机按天记录最近 90 天的互动次数，随存档备份。不读聊天内容，不发送给 AI。", "muted", True)
+        self.info = label("最近 90 天的次数仅存本机，随存档备份。默认不分享。可在聊天里预览并临时分享简短回忆。", "muted", True)
         box.addWidget(self.info)
         bottom = QHBoxLayout()
         self.clear = button("清空日记", lambda: self.ask(None), "link")
@@ -206,7 +208,7 @@ class JournalDialog(QDialog):
         if checked:
             self.info.setText("近 14 天至少跨两天互动三次才会形成偏好。轻抚也算摸摸，每类每天最多计三次，最近的分量更大。偏好接近时暂不偏向哪一种。删除后会重新判断，不改变亲密度或已有备份。")
         else:
-            self.info.setText("只在本机按天记录最近 90 天的互动次数，随存档备份。不读聊天内容，不发送给 AI。")
+            self.info.setText("最近 90 天的次数仅存本机，随存档备份。默认不分享。可在聊天里预览并临时分享简短回忆。")
 
     def check_new(self):
         if self.snapshot != (self.life.journal, date.today()):
@@ -228,6 +230,7 @@ class JournalDialog(QDialog):
         except (OSError, sqlite3.Error):
             self.report("设置未保存，请检查存档后重试。")
             return
+        self.privacy_changed.emit()
         self.message.hide()
         self.refresh(keep=True)
 
@@ -258,6 +261,7 @@ class JournalDialog(QDialog):
         except (OSError, sqlite3.Error):
             self.report("删除未保存，日记已保留，请检查存档后重试。")
             return
+        self.privacy_changed.emit()
         self.refresh(keep=True)
         self.report("日记和习惯已清空。" if day is None else "这一天已删除，习惯已重新计算。")
 

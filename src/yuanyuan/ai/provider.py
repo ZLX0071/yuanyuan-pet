@@ -143,7 +143,7 @@ class Provider:
     def model(self) -> str:
         return str(self.cfg["model"])
 
-    def chat(self, messages: list[dict]) -> tuple[str, int]:
+    def chat(self, messages: list[dict], *, allowed=None) -> tuple[str, int]:
         """一次对话。返回 (回复文本, total_tokens)。失败抛 AIError（人话）。"""
         _validate_url(self.cfg["base_url"], self.cfg)  # 每次请求前复检
         body = {
@@ -161,6 +161,9 @@ class Provider:
             },
             method="POST",
         )
+        # Consent may have expired while resolving DNS or waiting for another request.
+        if allowed is not None and not allowed():
+            raise AIError("本次分享已结束")
         try:
             with self._opener.open(req, timeout=int(self.cfg["timeout_s"])) as resp:
                 limit = 2 * 1024 * 1024

@@ -88,7 +88,7 @@ def main():
         raise SystemExit("需要 Windows 64 位 Python，且不可关闭断言")
     for check in OFFLINE:
         run(PY, f"scripts/check_{check}.py")
-    for check in ("diary", "visits", "care", "dining", "corner", "fitting", "wardrobe", "gestures", "storage", "notes", "official_calendar", "platform"):
+    for check in ("shared_chat", "diary", "visits", "care", "dining", "corner", "fitting", "wardrobe", "gestures", "storage", "notes", "official_calendar", "platform"):
         run(PY, f"scripts/check_{check}.py", native=True)
     (ROOT / "build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:

@@ -10,7 +10,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = sys.executable
 from desktop_checks import OFFLINE
-NATIVE = ("diary", "visits", "care", "dining", "corner", "fitting", "wardrobe", "gestures", "storage", "notes", "official_calendar", "inbox", "recovery", "companion")
+NATIVE = ("shared_chat", "diary", "visits", "care", "dining", "corner", "fitting", "wardrobe", "gestures", "storage", "notes", "official_calendar", "inbox", "recovery", "companion")
 
 
 def main():
