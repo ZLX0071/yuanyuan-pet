@@ -561,3 +561,11 @@ unset YUANYUAN_AI_API_KEY YUANYUAN_AI_BASE_URL YUANYUAN_AI_MODEL YUANYUAN_AI_TRU
 - [Windows 复验](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52112789814) 在 cf435cf 通过 44 组离屏、18 组 Windows 原生以及 EXE 单实例召回、强制中断、重启及暂停计时恢复。日志确认取球计分、本机约定、分享码及 PNG 失败处理在两轮均通过。[Windows x64 构建附件](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52112789814/artifacts/17977641937) 共 57,195,562 字节，SHA-256 为 536f81d35949ee2560d9b1e58dd1ac71a853eaa9afee6d81fff337552552cffb。
 - 边界。收集不到空闲信号、关机或错过时段时不会补发桌面问候。只支持五类明确的简短明日计划，固定时段可能不适合晚班或晚间活动。未使用真实模型或个人存档。Windows 为托管运行器，未验证发行商签名、实体机锁屏和多屏。文件选择路径以替身提供，未手动操作原生系统文件选择器。下一优先项是让用户在当次授权时调整关心时间，避免晚间活动尚未结束就被追问。
 - 最终下载的 Windows 副本与 GitHub 附件 SHA-256 一致，逐文件 CRC 校验通过，根目录含 YuanyuanPet.exe。
+
+## GitHub CI 通知与稳定性
+
+- 截图 0f1494d 对应 [52098137436](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52098137436)，Windows 检查在点击后读水分值失败。89763c5 改为喝水动作开始时捕获内存与数据库，随后 [52098302196](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52098302196) 通过。另一处玩球计分时序见上一节。按本轮修改前开发分支最近 12 个涉及 scripts 或 src 的提交逐个核查 push 运行，共 10 成功、2 失败。main 的 94e9d3c [检查通过](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/51907986428)。统计不含仅文档提交和其他项目。
+- 两个关键场景现在都等一次真实 Qt 养成计时事件，最长 5 秒。喝水检查等待动作开始并核对两个 100，再验证确实衰减且写回存档。玩球验证分数不随机器启动耗时变化。用临时副本恢复旧倍率后捕获 74 → 73.95 的预期失败，正常脚本在离屏和 Cocoa 通过。Windows 构建失败时输出阶段和脚本定位；分别模拟两种平台模式下超时、启动异常及非零退出，六种情况均原样抛出。未关闭任何检查或通知。
+- Mac 的 .venv/bin/python scripts/verify_mac.py 通过 44 组离屏、20 组 Cocoa、打包、深度验签、副本启动与异常退出恢复。未使用个人存档或模型。本轮仅改测试工具和文档，无应用功能变更。
+- 产品讨论用本地评审页展示原始动作帧、桌面倍率、背景与离线时间对比。实际浏览器检查 390 和 1440 宽度，验证播放暂停、单帧禁播、原图、格纹、路线切换及 0、14、16、48 小时值。没有将包含角色素材的评审页提交到仓库。此轮未试用竞品客户端，依据公开产品页做比较。
+- [Windows 8c65385 验收](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52114404604) 通过 44 组离屏与 18 组原生检查。两种模式下均出现养成边界两条通过日志。成品单实例召回、强制退出、重启、暂停计时保留和正常退出均通过。[x64 附件](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52114404604/artifacts/17977733951) 元数据与上传日志 SHA-256 一致，为 9a2e7cac4a00e10662e3f218f290df8199643ec4fc0aaf8a2c0436d149cefc5d。未重新下载或发布。未修改 Gmail 或 GitHub 通知偏好。
