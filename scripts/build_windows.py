@@ -26,7 +26,16 @@ def run(*args, native=False, local=None):
         else:
             env["LOCALAPPDATA"] = str(local)
         print(">", *args, flush=True)
-        subprocess.run(args, cwd=ROOT, env=env, timeout=300, check=True)
+        try:
+            subprocess.run(args, cwd=ROOT, env=env, timeout=300, check=True)
+        except (OSError, subprocess.SubprocessError):
+            if env.get("GITHUB_ACTIONS") == "true":
+                # Only fixed script names and platform labels, never command lines or user data.
+                stage = "Windows 原生" if native else "离屏"
+                script = args[1] if len(args) > 1 and str(args[1]).startswith("scripts/check_") else None
+                title = f"{stage} · {script}" if script else "Windows 打包或成品启动"
+                print(f"::error title={title}失败::查看上方首个异常，修复后重跑完整验收。", flush=True)
+            raise
 
 
 def icon(path):

@@ -71,7 +71,8 @@ def exercise():
         chat = visits.chat.window
         pet.actions["chat"]()
         chat.move(geo.left()+30, geo.top()+20)
-        QTest.qWait(60)
+        from desktop_checks import wait_life_tick
+        wait_life_tick(life, frozen=True)
         pet._anim_timer.stop()
         sm.force("idle")
         pet.gait.route.clear()

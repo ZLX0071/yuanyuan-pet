@@ -99,8 +99,13 @@ def exercise():
         pet.sm.state_changed.connect(lambda old, new: at_drink.append(
             (new, pet.corner.life.hydration, pet.corner.save.get("stats")["hydration"])))
         panel.buttons["drink"].click()
-        QTest.qWait(70)
+        for _ in range(200):
+            if any(state == "eat" for state, *_ in at_drink):
+                break
+            QTest.qWait(10)
         assert pet.corner.manual_water and ("eat", 100, 100) in at_drink
+        from desktop_checks import wait_life_tick
+        wait_life_tick(pet.corner.life, frozen=False)
         assert pet.sm.pixmaps["water"][0].toImage() != pet.sm.pixmaps["food"][0].toImage()
         pet.sm.force("idle")
         menu["日常动作"].menu().actions()[0].trigger()
