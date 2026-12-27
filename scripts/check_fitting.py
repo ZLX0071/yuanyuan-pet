@@ -76,6 +76,11 @@ def exercise():
         assert pet.sm.pixmaps["idle"][0].toImage() == after
         if len(sys.argv) > 1:
             assert panel.grab().save(str(Path(sys.argv[1]) / "panel.png"))
+        panel.present()
+        panel.buttons["drink"].click()
+        QTest.qWait(70)
+        assert pet.corner.manual_water and pet.corner.life.hydration == 100
+        assert pet.sm.pixmaps["water"][0].toImage() != pet.sm.pixmaps["food"][0].toImage()
         pet.sm.force("idle")
         menu["日常动作"].menu().actions()[0].trigger()
         assert pet.sm.gesturing

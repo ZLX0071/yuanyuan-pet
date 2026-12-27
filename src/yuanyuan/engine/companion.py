@@ -214,6 +214,8 @@ class CompanionPanel(AnchoredTool):
             if key not in (window.pack.life_interactions or {}) and key not in ("feed", "pet"):
                 b.hide()
         main = row()
+        if 'drink' in actions:
+            attach(main, 'drink', QPushButton('喂水'), 36)
         for key, label in [('walk','去散步'), ('home','回窝小睡')]:
             attach(main, key, QPushButton(label), 36)
         self.buttons['walk'].setVisible('walk' in window.pack.states)
@@ -306,6 +308,8 @@ class CompanionPanel(AnchoredTool):
         self.countdown.setText(f.clock(f.now()))
         self.buttons["pause_focus"].setVisible(f.on)
         self.buttons["pause_focus"].setText("继续专注" if f.paused else "暂停")
+        if "drink" in self.buttons:
+            self.buttons["drink"].setVisible(not f.on)
         self.buttons["walk"].setVisible(not f.on and "walk" in self.window.pack.states)
         self.buttons["home"].setVisible(not f.on and "sleep" in self.window.pack.states)
         toggle = self.buttons["toggle_focus"]
@@ -330,6 +334,11 @@ class CompanionPanel(AnchoredTool):
             return self._feedback
         if self.window.ball.isVisible():
             return "球球，等我一下！"
+        corner = getattr(self.window, "corner", None)
+        if corner and (corner.manual_water or corner.meal == "water"):
+            return "咕嘟咕嘟，喝水啦！"
+        if corner and corner.trip in ("food", "water"):
+            return "去吃饭啦！" if corner.trip == "food" else "去喝水啦！"
         phrase = {
             "pet": "耳朵这里也想摸摸。", "sleep": "呼噜呼噜……", "dozy": "眼皮有点沉了……",
             "walk": "我去附近转一圈。", "eat": "吧唧吧唧，真香！",
@@ -340,6 +349,8 @@ class CompanionPanel(AnchoredTool):
             return phrase
         if self.life.hunger < 30:
             return "肚子咕咕叫了……"
+        if getattr(self.life, "hydration", 80) < 30:
+            return "想喝一口水……"
         if self.life.mood < 40:
             return "想要抱抱。"
         return "我就在这儿陪你。" if not self.window.sm.roaming else "今天也想和你玩！"
@@ -411,13 +422,18 @@ class CompanionPanel(AnchoredTool):
         text(p,(21,16,197,37),self.window.pack.name,25,"#fff7e2",True,left)
         text(p,(22,54,199,23),f"相伴第 {life.day_count()} 天  ·  {life.stage}",13,"#eef5ec",False,left)
         text(p,(22,79,205,23),self.status(),13,"#ffda9a",False,left)
-        for i,(name,value,color) in enumerate([("饱食",life.hunger,"#db9340"),("心情",life.mood,"#559780"),
-                                               ("亲密",life.intimacy,"#d87975")]):
-            x = 21 + 116*i
+        meters = [("饱食",life.hunger,"#db9340"),("心情",life.mood,"#559780"),
+                  ("亲密",life.intimacy,"#d87975")]
+        if "drink" in self.buttons:
+            meters.insert(1, ("水分",life.hydration,"#519aba"))
+        step = 348//len(meters)
+        width = step-15
+        for i,(name,value,color) in enumerate(meters):
+            x = 21 + step*i
             text(p,(x,130,56,23),name,12,INK,False,left)
-            text(p,(x+48,130,53,23),str(round(value)),13,INK,True,
+            text(p,(x+width-40,130,40,23),str(round(value)),13,INK,True,
                  Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             p.setPen(Qt.PenStyle.NoPen)
-            for w,c in [(101,"#eee6da"),(value*1.01,color)]:
+            for w,c in [(width,"#eee6da"),(value*width/100,color)]:
                 p.setBrush(QColor(c))
                 p.drawRoundedRect(QRectF(x,157,w,6),3,3)

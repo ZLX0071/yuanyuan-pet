@@ -1,17 +1,18 @@
 """养成数值与时间演化（T2.1/T2.2/T2.4）
 
-数值：hunger 饱食度 / mood 心情（0~100，随时间衰减）；intimacy 亲密度（只涨不跌）。
+数值：hunger 饱食度 / hydration 水分 / mood 心情（0~100，随时间衰减）；intimacy 亲密度（只涨不跌）。
 交互效果与成长阈值来自宠物包 life 段（数据驱动）；离线按经过时间补偿（上限 24h）。
 """
 
 from __future__ import annotations
 
 import datetime
+import math
 import time
 
 from ..content.models import PetPack
 
-DEFAULT_DECAY = {"hunger": 4.0, "mood": 3.0}  # 每小时
+DEFAULT_DECAY = {"hunger": 4.0, "hydration": 5.0, "mood": 3.0}  # 每小时
 DEFAULT_INTERACTIONS = {
     "feed": {"hunger": 35, "mood": 12, "intimacy": 1, "state": "eat", "duration_s": 4},
     "pet": {"mood": 6, "intimacy": 1, "state": "excited", "duration_s": 2},
@@ -20,19 +21,32 @@ DEFAULT_GROWTH = [{"stage": "幼年期", "min_intimacy": 0}]
 MAX_OFFLINE_H = 24.0
 
 
+def _number(value, default: float, maximum: float = 100.0) -> float:
+    if isinstance(value, bool):
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return number if math.isfinite(number) and 0 <= number <= maximum else default
+
+
 class Evolution:
     def __init__(self, pack: PetPack, save):
         self.pack = pack
         self.save = save
-        st = save.get("stats") or {}
-        self.hunger = float(st.get("hunger", 80.0))
-        self.mood = float(st.get("mood", 80.0))
-        self.intimacy = float(st.get("intimacy", 0.0))
+        st = save.get("stats")
+        if not isinstance(st, dict):
+            st = {}
+        self.hunger = _number(st.get("hunger"), 80.0)
+        self.hydration = _number(st.get("hydration"), 80.0)
+        self.mood = _number(st.get("mood"), 80.0)
+        self.intimacy = _number(st.get("intimacy"), 0.0)
 
         self.stage = self._stage_for(self.intimacy)  # 先定阶段，离线播报要用
         self._init_companionship()
 
-        last = float(save.get("last_seen", time.time()))
+        last = _number(save.get("last_seen"), time.time(), math.inf)
         offline_h = min(max((time.time() - last) / 3600.0, 0.0), MAX_OFFLINE_H)
         if offline_h > 0.02:
             self._decay(offline_h)
@@ -42,13 +56,38 @@ class Evolution:
 
     # ---- 演化 ----
     def _decay(self, hours: float) -> None:
-        rates = self.pack.life_decay or DEFAULT_DECAY
-        self.hunger = max(0.0, self.hunger - float(rates.get("hunger", 4.0)) * hours)
-        mood_rate = float(rates.get("mood", 3.0)) + (2.0 if self.hunger < 25 else 0.0)
+        rates = self.pack.life_decay if isinstance(self.pack.life_decay, dict) else {}
+
+        def rate(key: str) -> float:
+            return _number(rates.get(key), DEFAULT_DECAY[key], math.inf)
+
+        self.hydration = max(0.0, self.hydration - rate("hydration") * hours)
+        self.hunger = max(0.0, self.hunger - rate("hunger") * hours)
+        mood_rate = rate("mood") + (2.0 if self.hunger < 25 else 0.0)
         self.mood = max(0.0, min(100.0, self.mood - mood_rate * hours))
 
     def tick(self, hours: float) -> None:
-        self._decay(hours)
+        if hours > 0 and math.isfinite(hours):
+            self._decay(hours)
+
+    def need(self) -> str | None:
+        """优先照顾较低的一项，同值时先吃饭。"""
+        if min(self.hunger, self.hydration) >= 30:
+            return None
+        return "food" if self.hunger <= self.hydration else "water"
+
+    def consume(self, kind: str, *, manual: bool = False) -> bool:
+        """自主补给不影响手动互动奖励与冷却。手动喂食仍走 do("feed")。"""
+        if manual:
+            if kind != "water" or self.hydration >= 100:
+                return False
+        elif kind is None or kind != self.need():
+            return False
+        stats = self.as_dict()
+        stats["hunger" if kind == "food" else "hydration"] = 100.0 if manual else 80.0
+        self.save.set_many({"stats": stats, "last_seen": time.time()})
+        self.hunger, self.hydration = stats["hunger"], stats["hydration"]
+        return True
 
     # ---- 陪伴仪式感（M2.5-N3）：天数 / 连续陪伴 / 每日首喂双倍 ----
     def _init_companionship(self) -> None:
@@ -102,6 +141,7 @@ class Evolution:
         if self.mood < 30:
             mood_gain *= 0.5  # 心情低落：蔫了，互动效果减半（数值耦合）
         stats = {
+            "hydration": self.hydration,
             "hunger": max(0.0, min(100.0, self.hunger + float(cfg.get("hunger", 0)))),
             "mood": max(0.0, min(100.0, self.mood + mood_gain)),
             "intimacy": min(100.0, self.intimacy + float(cfg.get("intimacy", 0)) * gain_mul),
@@ -132,10 +172,11 @@ class Evolution:
 
     # ---- 状态机接口 / 持久化 ----
     def as_dict(self) -> dict:
-        return {"hunger": self.hunger, "mood": self.mood, "intimacy": self.intimacy}
+        return {"hunger": self.hunger, "hydration": self.hydration,
+                "mood": self.mood, "intimacy": self.intimacy}
 
     def save_stats(self) -> None:
         self.save.set_many({"stats": self.as_dict(), "last_seen": time.time()})
 
     def summary(self) -> str:
-        return f"饱食 {self.hunger:.0f} / 心情 {self.mood:.0f} / 亲密度 {self.intimacy:.0f}（{self.stage}）"
+        return f"饱食 {self.hunger:.0f} / 水分 {self.hydration:.0f} / 心情 {self.mood:.0f} / 亲密度 {self.intimacy:.0f}（{self.stage}）"

@@ -153,7 +153,7 @@ class StateMachine(QObject):
             return  # 专注模式：安静陪坐，不做自动决策（点击/拖拽等事件不受限）
         if self._behavior_until is not None or not self._dwell_ok(now):
             return  # 最短停留期内不做自动决策
-        if (self.idle_action and self.current == "idle"
+        if (self.idle_action and self.current in ("idle", "hungry", "dozy", "sleep")
                 and self.idle_action(self._last_interaction, now - self._last_interaction)):
             return
         for b in self.pack.behaviors:

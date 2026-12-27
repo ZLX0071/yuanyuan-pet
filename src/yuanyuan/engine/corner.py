@@ -1,5 +1,6 @@
 """A mouse-transparent bedside scene, driven by the existing pet and idle clocks."""
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
+import sqlite3
 import sys
 import time
 
@@ -8,6 +9,7 @@ from PyQt6.QtGui import QPainter
 from PyQt6.QtWidgets import QWidget
 
 from .decor import THEMES, draw_corner
+from .floorplan import anchors, bounds, enabled, paint_item, placement, valid_positions
 
 KEY = "living_corner.v1"
 MODES = {"auto": "按需展开", "pin": "始终展开", "off": "收起"}
@@ -22,6 +24,9 @@ class Layout:
     rug: bool = True
     toy: bool = True
     autoplay: bool = True
+    bowls: bool = True
+    automatic: bool = True
+    positions: dict = field(default_factory=dict)
 
     @classmethod
     def read(cls, save):
@@ -34,20 +39,8 @@ class Layout:
             v = raw.get(k)
             if type(v) is type(default) and (k not in choices or v in choices[k]):
                 valid[k] = v
+        valid["positions"] = valid_positions(raw.get("positions"))
         return cls(**valid)
-
-
-def placement(geo, width, side):
-    """Return layer rect, destination of the pet's left edge, and ball center."""
-    scale = min(width / 161, geo.width() / 260, geo.height() / 100)
-    w, h = round(260*scale), round(100*scale)
-    inset = min(24 + width//2, geo.width()//2)
-    left = side == "left"
-    anchor = geo.left() + inset if left else geo.right()+1 - inset - width%2
-    bed = round((100 if left else 160)*scale)
-    x = max(geo.left(), min(geo.right()+1-w, anchor-bed))
-    rect = QRect(x, geo.bottom()+1-h, w, h)
-    return rect, x+bed-width//2, x+round((214 if left else 46)*scale)
 
 
 def furniture(p, layout, toy):
@@ -60,7 +53,7 @@ def furniture(p, layout, toy):
 
 
 class LivingCorner(QWidget):
-    def __init__(self, pet, save, fullscreen, busy):
+    def __init__(self, pet, save, fullscreen, busy, life=None):
         flags = Qt.WindowType
         super().__init__(None, flags.Tool | flags.FramelessWindowHint | flags.WindowStaysOnTopHint
                          | flags.WindowTransparentForInput | flags.WindowDoesNotAcceptFocus
@@ -72,6 +65,11 @@ class LivingCorner(QWidget):
         self.pet, self.save = pet, save
         self.fullscreen, self.busy = fullscreen, busy
         self.settings = Layout.read(save)
+        self.life = life
+        self.meal = None
+        self.manual_water = False
+        self.retry_at = 0.
+        self.scene = {}
         self.toy_visible = True
         self.played_since = None
         self.docked = False
@@ -86,6 +84,12 @@ class LivingCorner(QWidget):
         pet.sm.state_changed.connect(self.changed)
 
     def changed(self, old, new):
+        if (self.meal or self.docked or self.chasing or self.trip) and new == "idle":
+            if self.pet.geometry().bottom() < self.pet._current_geo().bottom()-2:
+                self.pet._physics.drop()
+        if new != "eat":
+            self.manual_water = False
+            self.meal = None
         if new != "walk":
             self.trip = None
         if new not in ("sleep", "dozy"):
@@ -103,7 +107,7 @@ class LivingCorner(QWidget):
         self.update()
 
     def cancel_trip(self):
-        if self.trip or self.chasing:
+        if self.trip or self.chasing or self.meal:
             self.pet.sm.force("idle")
         self.trip = None
         self.chasing = False
@@ -122,6 +126,14 @@ class LivingCorner(QWidget):
         pet = self.pet
         if not self.ready():
             return False
+        if (self.life and self.settings.bowls and self.settings.automatic
+                and elapsed >= 5 and time.monotonic() >= self.retry_at):
+            kind = self.life.need()
+            if kind:
+                pet.return_home(kind)
+                return True
+        if pet.sm.current != "idle":
+            return False
         if elapsed >= self.doze_after:
             pet.return_home("dozy")
             return True
@@ -133,11 +145,33 @@ class LivingCorner(QWidget):
             return True
         return False
 
+    def target(self, geo, purpose):
+        width = self.pet.width()
+        pts = anchors(geo, width, self.settings)
+        point = pts[purpose if purpose in ("food", "water") else "bed"]
+        if purpose == "toy" and ("toy" in self.settings.positions or "bed" in self.settings.positions):
+            point = pts["toy"]
+            offset = round(width*.58) * (1 if point.x() > geo.center().x() else -1)
+            return self.pet._bounded_x(point.x()+offset-width//2, geo), point.y()
+        return self.pet._bounded_x(point.x()-width//2, geo), point.y()
+
     def arrive(self, purpose):
         pet = self.pet
         self.trip = None
+        if purpose in ("food", "water"):
+            self.retry_at = time.monotonic()+6
+            try:
+                if (self.allowed() and pet.sm.roaming and self.life and self.settings.automatic
+                        and self.settings.bowls and self.life.consume(purpose)):
+                    pet.sm.force("eat", 4)
+                    self.meal = purpose
+                    return
+            except (sqlite3.Error, OSError):
+                self.retry_at = time.monotonic()+120
+            pet.sm.force("idle")
+            return
         if purpose == "toy":
-            _, _, toy_x = placement(pet._current_geo(), pet.width(), self.settings.side)
+            toy_x = anchors(pet._current_geo(), pet.width(), self.settings)["toy"].x()
             approaching = pet.sm.current == "walk"
             previous = pet._walk_dir
             self.chasing = pet.play_fetch(toy_x)
@@ -163,30 +197,40 @@ class LivingCorner(QWidget):
             self.hide()
             return 0
         resting = self.docked and pet.sm.current in ("sleep", "dozy")
-        if not (resting or self.trip or self.chasing or self.settings.mode == "pin"):
+        if not (resting or self.trip or self.chasing or self.meal or self.settings.mode == "pin"):
             self.hide()
             return 0
-        rect, target, _ = placement(geo, pet.width(), self.settings.side)
-        if self.geometry() != rect:
-            self.setGeometry(rect)
+        scale = pet.width()/161
+        pts = anchors(geo, pet.width(), self.settings)
         if self.trip:
-            pet._home_x = target
-            pet._walk_dir = 1 if target > pet.x() else -1
-        if resting and pet._press_pos is None and pet.x() != target:
-            pet.move(target, pet.y())
-        show_toy = not (self.chasing or pet.ball.isVisible() or pet.sm.current == "play")
-        if self.toy_visible != show_toy:
-            self.toy_visible = show_toy
+            pet._home_x, pet._home_floor = self.target(geo, self.trip)
+            if pet._home_x != pet.x():
+                pet._walk_dir = 1 if pet._home_x > pet.x() else -1
+        self.toy_visible = not (self.chasing or pet.ball.isVisible() or pet.sm.current == "play")
+        scene = {k: pt for k, pt in pts.items() if enabled(self.settings, k)
+                 and (k != "toy" or self.toy_visible) and (k != self.meal or pet.gait.route)}
+        if self.scene != scene or getattr(self, "scale", None) != scale:
+            self.scene, self.scale = scene, scale
+            rect = QRect()
+            for key, pt in scene.items():
+                rect = rect.united(bounds(key, pt, scale))
+            self.setGeometry(rect.intersected(geo))
             self.update()
         if not self.isVisible():
             self.show()
             pet.raise_()
-        if not resting:
+        if self.chasing:
+            return geo.bottom()+1 - pts["toy"].y()
+        if not (resting or self.meal):
             return 0
+        x, floor = self.target(geo, self.meal)
+        if pet._press_pos is None and pet.x() != x:
+            pet.move(x, pet.y())
         progress = min(1., max(0., (time.monotonic()-self.arrival)/.48))
-        return round(rect.height()*.23 * progress**2 * (3-2*progress))
+        lift = round(23*scale * progress**2 * (3-2*progress)) if resting else 0
+        return geo.bottom()+1-floor+lift
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.scale(self.width()/260, self.height()/100)
-        furniture(painter, self.settings, self.toy_visible)
+        for key, point in self.scene.items():
+            paint_item(painter, self.settings, key, point-self.geometry().topLeft(), self.scale)

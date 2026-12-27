@@ -93,7 +93,7 @@ def _bed(p, fabric):
         _oval(p, x, y, 2.6, 3, ink)
 
 
-def _toys(p, with_ball):
+def draw_bone(p):
     _shadow(p, 196, 83, 48, 11)
     p.save()
     p.translate(194, 76)
@@ -105,9 +105,7 @@ def _toys(p, with_ball):
     p.fillPath(bone, _gradient(-8, 8, "#fff8da", "#ffe1a7", "#ca8849"))
     _stroke(p, bone, "#b87943", .8)
     p.restore()
-    if with_ball:
-        _shadow(p, 216, 90, 39, 10)
-        draw_ball(p)
+
 
 
 def draw_ball(p):
@@ -134,6 +132,9 @@ def draw_corner(p: QPainter, *, bed=True, rug=True, toy=True, with_ball=True, th
         if bed:
             _bed(p, fabric)
         if toy:
-            _toys(p, with_ball)
+            draw_bone(p)
+            if with_ball:
+                _shadow(p, 216, 90, 39, 10)
+                draw_ball(p)
     finally:
         p.restore()

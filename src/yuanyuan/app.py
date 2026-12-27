@@ -37,6 +37,7 @@ from yuanyuan.engine.companion import CompanionPanel
 from yuanyuan.engine.animator import GESTURES, StateMachine
 from yuanyuan.engine.outfit import RIG, POSES, Outfit, decorate
 from yuanyuan.engine.wardrobe import Wardrobe
+from yuanyuan.engine.bowls import meal_frame
 from yuanyuan.engine.corner import LivingCorner
 from yuanyuan.engine.corner_dialog import CornerDialog
 from yuanyuan.engine.notes_dialog import NotesDialog
@@ -419,6 +420,12 @@ def _run(argv, app, log_file):
                                    Qt.AspectRatioMode.KeepAspectRatio,
                                    Qt.TransformationMode.SmoothTransformation)
                 scaled.setDevicePixelRatio(dpr)
+                if supports_outfit and name == "eat":
+                    for kind in ("food", "water"):
+                        variant = meal_frame(pm, kind, index*1.6).scaled(
+                            scaled.size(), transformMode=Qt.TransformationMode.SmoothTransformation)
+                        variant.setDevicePixelRatio(dpr)
+                        result.setdefault(kind, []).append(variant)
                 frames.append(scaled)
             result[name] = frames
         return result
@@ -603,6 +610,9 @@ def _run(argv, app, log_file):
         fetching = (iid == "play_ball" and result and result[0] == "play" and
                     not focus.on and window.play_fetch())
         if result and result[0] and not fetching:
+            if iid == "feed" and window.corner:
+                window.corner.manual_water = False
+                window.corner.meal = None
             sm.force(result[0], result[1])
         if result and not fetching and pack.path.name.startswith("yuanyuan") and not focus.on:
             lines = {
@@ -774,15 +784,31 @@ def _run(argv, app, log_file):
         corner_dialog.raise_()
         corner_dialog.activateWindow()
 
+    def drink():
+        if focus.on or silent["on"]:
+            return
+        try:
+            if evolution.consume("water", manual=True):
+                sm.note_interaction()
+                sm.force("eat", 3)
+                window.corner.meal = None
+                window.corner.manual_water = True
+                return
+            message = "刚喝饱啦！"
+        except (sqlite3.Error, OSError):
+            message = "补水未保存，请检查存档。"
+        bubble.place_above(window.frameGeometry())
+        bubble.show_text(message, 3)
+
     if supports_outfit:
-        actions.update(wardrobe=open_wardrobe, gesture=gesture, corner=open_corner)
+        actions.update(drink=drink, wardrobe=open_wardrobe, gesture=gesture, corner=open_corner)
     panel = CompanionPanel(window, evolution, actions, focus)
     if supports_outfit:
         panel.dress(outfit)
         LivingCorner(window, save, lambda: fullscreen["on"], lambda: (
             panel.isVisible() or bubble.isVisible() or chat_window.isVisible()
             or (wardrobe is not None and wardrobe.isVisible())
-            or (corner_dialog is not None and corner_dialog.isVisible())))
+            or (corner_dialog is not None and corner_dialog.isVisible())), life=evolution)
     actions.update(panel=present, recall=recall, roam=set_roaming, walk=window.take_walk, home=window.return_home,
                    quit=app.quit)
     sense_cfg = dict(pack.sense_cfg or {})
@@ -1123,7 +1149,7 @@ def _run(argv, app, log_file):
 
     def refresh_tooltip() -> None:
         tip = (f"{pack.name} · {evolution.stage} · 第 {evolution.day_count()} 天 / 连续 {evolution.streak} 天\n"
-               f"饱食 {evolution.hunger:.0f} · 心情 {evolution.mood:.0f} · 亲密度 {evolution.intimacy:.0f}")
+               f"饱食 {evolution.hunger:.0f} · 水分 {evolution.hydration:.0f} · 心情 {evolution.mood:.0f} · 亲密度 {evolution.intimacy:.0f}")
         if focus.paused:
             tip += f"\n专注已暂停 · 剩余 {focus.clock(focus.now())}"
         elif focus.running:

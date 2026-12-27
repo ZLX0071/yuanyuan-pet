@@ -4,11 +4,14 @@ import sqlite3
 
 from PyQt6.QtCore import Qt, QRectF
 from PyQt6.QtGui import QPainter, QPixmap
-from PyQt6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QHBoxLayout, QLabel,
+from PyQt6.QtWidgets import (QButtonGroup, QDialog, QHBoxLayout, QLabel,
                              QPushButton, QVBoxLayout)
 
 from .corner import MODES, SIDES, THEMES, furniture
 from .outfit import decorate
+from .arrangement import Arrangement
+from .bowls import draw_bowl
+from .floorplan import anchors, enabled, paint_item
 
 
 class CornerDialog(QDialog):
@@ -22,7 +25,7 @@ class CornerDialog(QDialog):
         self.dog = decorate(QPixmap(str(frame)), "sleep", 0, outfit)
         self.setStyleSheet("""
             QDialog {background:#fffcf6;}
-            QLabel,QCheckBox {color:#594737;font-size:13px;}
+            QLabel {color:#594737;font-size:13px;}
             QLabel#title {font-size:21px; font-weight:600;}
             QLabel#scene {border-radius:18px;background:qlineargradient(x1:0,y1:0,x2:0,y2:1,
                 stop:0 #edf4ec,stop:0.75 #e1eee8,stop:0.76 #d4e5dc,stop:1 #deeae1);}
@@ -34,7 +37,7 @@ class CornerDialog(QDialog):
             QPushButton:focus {border:2px solid #b47d46;padding:6px 8px;}
             QPushButton#apply {background:#305e51;color:white;font-weight:bold;}
             QPushButton#apply:hover {background:#24493f;}
-            QPushButton:disabled, QCheckBox:disabled {color:#9e978d;}
+            QPushButton:disabled {color:#9e978d;}
         """)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 16, 20, 16)
@@ -56,7 +59,7 @@ class CornerDialog(QDialog):
         self.scene.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.scene.setAccessibleName("小窝与玩具预览")
         self.scene.setObjectName("scene")
-        self.scene.setFixedHeight(max(94, min(170, self.screen().availableGeometry().height()-406)))
+        self.scene.setFixedHeight(max(94, min(170, self.screen().availableGeometry().height()-490)))
         layout.addWidget(self.scene)
         self.buttons = {}
         for key, title, choices in (("mode", "显示", MODES), ("side", "位置", SIDES),
@@ -74,14 +77,26 @@ class CornerDialog(QDialog):
                 group.addButton(b)
                 line.addWidget(b, 1)
                 self.buttons[key, value] = b
-        line = row()
         self.checks = {}
-        for key, label in (("rug", "小地毯"), ("toy", "玩具"), ("autoplay", "闲时自己追球")):
-            check = QCheckBox(label)
-            check.setChecked(getattr(self.draft, key))
-            check.toggled.connect(lambda on, k=key: self.choose(k, on))
-            self.checks[key] = check
-            line.addWidget(check)
+        for options in ((("rug", "小地毯"), ("toy", "玩具"), ("autoplay", "闲时追球")),
+                        (("bowls", "饭盆和水碗"), ("automatic", "自主吃喝"))):
+            line = row()
+            for key, label in options:
+                check = QPushButton()
+                check.setAccessibleName(label)
+                check.setCheckable(True)
+                check.setAutoDefault(False)
+                check.toggled.connect(lambda on, b=check, title=label: b.setText(
+                    ("✓ " if on else "") + title))
+                check.setText(label)
+                check.setChecked(getattr(self.draft, key))
+                check.toggled.connect(lambda on, k=key: self.choose(k, on))
+                self.checks[key] = check
+                line.addWidget(check, 1)
+        self.arrange = QPushButton("自由摆放")
+        self.arrange.setAutoDefault(False)
+        self.arrange.clicked.connect(self.edit)
+        line.addWidget(self.arrange, 1)
         self.note = QLabel()
         self.note.setObjectName("note")
         self.note.setWordWrap(True)
@@ -99,7 +114,18 @@ class CornerDialog(QDialog):
         self.setMinimumWidth(432)
         self.preview()
 
+    def edit(self):
+        dialog = Arrangement(self)
+        self.finished.connect(dialog.reject)
+        if dialog.exec():
+            self.draft = dialog.draft
+            self.preview()
+        dialog.deleteLater()
+
     def choose(self, name, value):
+        if name == "side" and self.draft.side != value:
+            self.draft = replace(self.draft, positions={
+                k: (1-u, v) for k, (u, v) in self.draft.positions.items()})
         self.draft = replace(self.draft, **{name: value})
         self.preview()
 
@@ -109,28 +135,54 @@ class CornerDialog(QDialog):
         for (slot, _), button in self.buttons.items():
             button.setEnabled(active or slot == "mode")
         for key, check in self.checks.items():
-            check.setEnabled(active and (key != "autoplay" or settings.toy))
-        text = {"auto": "回窝和自主追球时展开，离开后自动收起。",
-                "pin": "生活角留在屏幕底部。专注、静默或全屏时会收起。",
-                "off": "收起家具并停止自主回窝和追球，保留你的布置。"}[settings.mode]
+            check.setEnabled(active and (key != "autoplay" or settings.toy)
+                             and (key != "automatic" or settings.bowls))
+        self.arrange.setEnabled(active)
+        text = {"auto": "回窝、追球或吃喝时展开，离开后自动收起。",
+                "pin": "生活角保持显示。专注、静默或全屏时会收起。",
+                "off": "收起家具并暂停自主活动，保留你的布置。"}[settings.mode]
         if active:
-            text += "\n" + ("关闭自由散步后，只能手动回窝或玩球。"
-                            if self.corner.pet.sm.roaming else "当前为原地陪伴，开启自由散步后才会自己出发。")
+            text += "\n" + ("自主吃喝开启时，饱食或水分低于 30 会去找碗。"
+                            if self.corner.pet.sm.roaming and settings.bowls and settings.automatic
+                            else "可在陪伴面板喂食、喂水。" if self.corner.pet.sm.roaming else "当前为原地陪伴，开启自由散步后才会自己出发。")
         self.note.setText(text)
-        img = QPixmap(780, 360)
+        img = QPixmap(1128, 486)
         img.fill(Qt.GlobalColor.transparent)
         p = QPainter(img)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        p.scale(3, 3)
-        p.translate(0, 18)
-        if active:
-            furniture(p, settings, True)
-        cx = (100 if settings.side == "left" else 160) if active else 130
-        p.drawPixmap(QRectF(cx-80.5, -50 if active else -31, 161, 127),
-                     self.dog, QRectF(self.dog.rect()))
+        if settings.positions and active:
+            pet = self.corner.pet
+            geo = pet._current_geo()
+            factor = min(img.width()/geo.width(), img.height()/geo.height())
+            p.translate((img.width()-geo.width()*factor)/2, (img.height()-geo.height()*factor)/2)
+            p.scale(factor, factor)
+            p.translate(-geo.topLeft())
+            pts = anchors(geo, pet.width(), settings)
+            for key, point in pts.items():
+                if enabled(settings, key):
+                    paint_item(p, settings, key, point, pet.width()/161)
+            p.translate(pts["bed"])
+            p.scale(pet.width()/161, pet.width()/161)
+            cx, bottom = 0, -23
+        else:
+            p.scale(3, 3)
+            p.translate(0, 54)
+            left = settings.side == "left"
+            if active:
+                if settings.bowls:
+                    for x, kind in ((279, "food"), (339, "water")):
+                        p.save()
+                        p.translate(x if left else 376-x, 96)
+                        draw_bowl(p, kind)
+                        p.restore()
+                p.translate((0 if left else 116) if settings.bowls else 58, 0)
+                furniture(p, settings, True)
+            cx, bottom = ((100 if left else 160), 77) if active else (188, 96)
+        p.drawPixmap(QRectF(cx-80.5, bottom-127, 161, 127), self.dog, QRectF(self.dog.rect()))
         p.end()
         ratio = self.devicePixelRatioF()
-        img = img.scaledToHeight(round(self.scene.height()*ratio), Qt.TransformationMode.SmoothTransformation)
+        img = img.scaled(round(390*ratio), round(self.scene.height()*ratio),
+                         Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
         img.setDevicePixelRatio(ratio)
         self.scene.setPixmap(img)
 

@@ -183,18 +183,18 @@ class PetWindow(QWidget):
         if not enabled and self.pack.states[self.sm.current].speed:
             self.sm.force(self.pack.default_state)
 
-    def _destination(self, geo):
+    def _destination(self, geo, purpose):
         if self.corner is not None and self.corner.settings.mode != "off":
-            from .corner import placement
-            return placement(geo, self.width(), self.corner.settings.side)[1]
-        return self._bounded_x(geo.right() + 1 - self.width() - 24, geo)
+            return self.corner.target(geo, purpose)
+        return self._bounded_x(geo.right() + 1 - self.width() - 24, geo), geo.bottom()+1
 
     def go_home(self, purpose="manual") -> None:
         if self._moved:
             return
         geo = self._current_geo()
         self._physics.mode = "rest"
-        self.move(self._destination(geo), geo.bottom() + 1 - self.height())
+        target, floor = self._destination(geo, purpose)
+        self.move(target, floor-self.height())
         if purpose == "manual":
             self.sm.note_interaction()
         if self.corner is not None:
@@ -207,16 +207,17 @@ class PetWindow(QWidget):
             self.go_home(purpose)
             return
         geo = self._current_geo()
-        target = self._destination(geo)
-        if abs(target - self.x()) < 8:
+        target, floor = self._destination(geo, purpose)
+        distance = math.hypot(target-self.x(), floor-self.y()-self.height())
+        if distance < 8:
             self.go_home(purpose)
             return
         self.ball.hide()
         self._walk_dir = 1 if target > self.x() else -1
         if purpose == "manual":
             self.sm.note_interaction()
-        if self.sm.force("walk", 3 + abs(target-self.x())/80):
-            self._home_x = target
+        if self.sm.force("walk", 3 + distance/80):
+            self._home_x, self._home_floor = target, floor
             if self.corner is not None and self.corner.settings.mode != "off":
                 self.corner.trip = purpose
 
@@ -232,6 +233,8 @@ class PetWindow(QWidget):
         if toy_x is not None:
             self.ball.diameter = round(self.width()*32/161)
         self._runner_start = self.x() + self.width() // 2
+        if toy_x is not None:
+            geo = geo.adjusted(0, 0, 0, self.geometry().bottom()-geo.bottom())
         self.ball.toss(geo, self._runner_start if toy_x is None else toy_x,
                        target + self.width() // 2, self.height(), time.monotonic(),
                        from_corner=toy_x is not None)
@@ -265,15 +268,23 @@ class PetWindow(QWidget):
         bounded = self._bounded_x(x, geo)
         if self._home_x is not None:
             self._home_x = self._bounded_x(self._home_x, geo)
-            if (self._home_x-bounded)*self._walk_dir <= 0:
-                self._move_stride(self._home_x, geo.bottom()+1, "run")
-                self._home_x = None
-                if self.corner is not None and self.corner.trip:
-                    self.corner.arrive(self.corner.trip)
-                else:
-                    self.sm.force("sleep", 60)
+            floor = self._home_floor if self.corner and self.corner.trip else geo.bottom()+1
+            dx, dy = self._home_x-self.x(), floor-self.y()-self.height()
+            remaining = math.hypot(dx, dy)
+            stride = min(step, remaining)
+            if self.gait.enabled:
+                self.gait.advance(stride, self.width(), "run")
+            if remaining > step:
+                self.move(self.x()+round(dx*step/remaining), self.y()+round(dy*step/remaining))
                 return
-        self._move_stride(bounded, geo.bottom()+1, "run" if self._home_x is not None else "walk")
+            self.move(self._home_x, floor-self.height())
+            self._home_x = None
+            if self.corner is not None and self.corner.trip:
+                self.corner.arrive(self.corner.trip)
+            else:
+                self.sm.force("sleep", 60)
+            return
+        self._move_stride(bounded, geo.bottom()+1, "walk")
         if bounded != x:
             if self.gait.enabled:
                 self.gait.reverse(time.monotonic(), self._walk_dir)
@@ -350,6 +361,13 @@ class PetWindow(QWidget):
         else:
             pm = self.sm.current_pixmap()
             face = self._walk_dir if self.pack.states[self.sm.current].speed else 1
+        if self.sm.current == "eat" and not self.gait.route:
+            kind = self.corner.meal if self.corner else None
+            if self.corner and self.corner.manual_water:
+                kind = "water"
+            frames = self.sm.pixmaps.get(kind)
+            if frames:
+                pm = frames[int((now-self.sm._frame_t0)*3) % len(frames)]
         size = pm.deviceIndependentSize()
         t = now - self._t0
         state = self.pack.states[self.sm.current]
