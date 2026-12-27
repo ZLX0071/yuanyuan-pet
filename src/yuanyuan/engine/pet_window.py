@@ -336,7 +336,7 @@ class PetWindow(QWidget):
                     self.move(pos)
         if self.toolTip() == STROKE_HINT and not self.sm.can_play_gesture("nuzzle"):
             self._reset_stroke()
-        if self.sm.gesturing:
+        if self.sm.gesturing or (self.corner and self.corner.visits and self.corner.visits.offer):
             self.gait.look = self._look_until = 0.
         turning = self.gait.glance(self._look_target if now < self._look_until else 0., dt)
         active = (turning or falling or state.speed or self.gait.route or self._moved
@@ -357,7 +357,8 @@ class PetWindow(QWidget):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         now = time.monotonic()
         if self.gait.enabled:
-            pm, face = self.gait.sample(now, self._walk_dir)
+            visits = self.corner.visits if self.corner else None
+            pm, face = self.gait.sample(now, self._walk_dir, carrying=bool(visits and visits.carrying))
         else:
             pm = self.sm.current_pixmap()
             face = self._walk_dir if self.pack.states[self.sm.current].speed else 1
@@ -527,6 +528,8 @@ class PetWindow(QWidget):
         else:
             self._touch_time = time.monotonic()
             self._anim_timer.start(33)
+            if self.corner and self.corner.visits and self.corner.visits.accept():
+                return
             if self.corner and self.corner.asking and "panel" in self.actions:
                 self.actions["panel"]()
                 return

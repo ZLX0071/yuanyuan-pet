@@ -12,7 +12,7 @@ from .outfit import decorate
 from .arrangement import Arrangement
 from .bowls import draw_bowl
 from .supply_button import SupplyButton
-from .floorplan import anchors, enabled, paint_item
+from .floorplan import anchors, bounds, enabled, paint_item
 
 
 class CornerDialog(QDialog):
@@ -60,7 +60,7 @@ class CornerDialog(QDialog):
         self.scene.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.scene.setAccessibleName("小窝与玩具预览")
         self.scene.setObjectName("scene")
-        self.scene.setFixedHeight(max(94, min(170, self.screen().availableGeometry().height()-535)))
+        self.scene.setFixedHeight(max(94, min(170, self.screen().availableGeometry().height()-574)))
         layout.addWidget(self.scene)
         self.supplies = {}
         if corner.life:
@@ -118,6 +118,22 @@ class CornerDialog(QDialog):
         self.arrange.setAutoDefault(False)
         self.arrange.clicked.connect(self.edit)
         line.addWidget(self.arrange, 1)
+        social = row()
+        social.addWidget(QLabel("陪伴"))
+        for key, label, hint in (
+                ("visits", "偶尔来找我", "在电脑前久未互动时，缘缘会来蹭蹭或叼球邀玩，每小时最多一次。"),
+                ("welcome", "回来时迎接", "系统空闲至少十分钟后恢复活动时迎接。仅使用空闲时长。")):
+            b = QPushButton()
+            b.setCheckable(True)
+            b.setAutoDefault(False)
+            b.setAccessibleName(label)
+            b.setToolTip(hint)
+            b.setText(label)
+            b.toggled.connect(lambda on, button=b, title=label: button.setText(("✓ " if on else "")+title))
+            b.setChecked(getattr(self.draft, key))
+            b.toggled.connect(lambda on, k=key: self.choose(k, on))
+            social.addWidget(b, 1)
+            self.checks[key] = b
         self.note = QLabel()
         self.note.setObjectName("note")
         self.note.setWordWrap(True)
@@ -180,11 +196,18 @@ class CornerDialog(QDialog):
         if settings.positions and active:
             pet = self.corner.pet
             geo = pet._current_geo()
-            factor = min(img.width()/geo.width(), img.height()/geo.height())
-            p.translate((img.width()-geo.width()*factor)/2, (img.height()-geo.height()*factor)/2)
-            p.scale(factor, factor)
-            p.translate(-geo.topLeft())
             pts = anchors(geo, pet.width(), settings)
+            # Crop unused desktop space. The placement editor still shows the full screen.
+            scale = pet.width()/161
+            area = bounds("bed", pts["bed"], scale).adjusted(0, -round(80*scale), 0, 0)
+            for key, point in pts.items():
+                if enabled(settings, key):
+                    area = area.united(bounds(key, point, scale))
+            area.adjust(-6, -4, 6, 5)
+            factor = min(img.width()/area.width(), img.height()/area.height())
+            p.translate((img.width()-area.width()*factor)/2, (img.height()-area.height()*factor)/2)
+            p.scale(factor, factor)
+            p.translate(-area.topLeft())
             for key, point in pts.items():
                 if enabled(settings, key):
                     paint_item(p, settings, key, point, pet.width()/161, full=self.corner.full(key))

@@ -160,7 +160,20 @@ class Evolution:
         return float(current.get("scale", 1.0))
 
     # ---- 交互（效果来自宠物包 life.interactions；hunger 可为负=消耗）----
-    def do(self, interaction_id: str) -> tuple[str, float] | None:
+    @property
+    def bond(self):
+        return "心有灵犀" if self.intimacy >= 80 else "亲密伙伴" if self.intimacy >= 40 else "慢慢熟悉"
+
+    @property
+    def feeling(self):
+        return "想被抱抱" if self.mood < 45 else "兴高采烈" if self.mood >= 70 else "自在放松"
+
+    @property
+    def visit_delay(self):
+        minutes = 20 if self.intimacy >= 80 else 25 if self.intimacy >= 40 else 30
+        return 60 * minutes
+
+    def do(self, interaction_id: str, *, responding=False) -> tuple[str, float] | None:
         """执行交互。返回 (state, duration)；冷却中返回 ("__cooldown__", 0)。"""
         cfg = (self.pack.life_interactions or {}).get(interaction_id) \
             or DEFAULT_INTERACTIONS.get(interaction_id)
@@ -179,13 +192,14 @@ class Evolution:
                 return ("__cooldown__", 0.0)
             changes[f"last_use_{interaction_id}"] = time.time()
         mood_gain = float(cfg.get("mood", 0))
+        bonus = responding and interaction_id in ("pet", "play_ball")
         if self.mood < 30:
             mood_gain *= 0.5  # 心情低落：蔫了，互动效果减半（数值耦合）
         stats = {
             "hydration": self.hydration,
             "hunger": max(0.0, min(100.0, self.hunger + float(cfg.get("hunger", 0)))),
-            "mood": max(0.0, min(100.0, self.mood + mood_gain)),
-            "intimacy": min(100.0, self.intimacy + float(cfg.get("intimacy", 0)) * gain_mul),
+            "mood": max(0.0, min(100.0, self.mood + mood_gain + (5 if bonus else 0))),
+            "intimacy": min(100.0, self.intimacy + float(cfg.get("intimacy", 0)) * gain_mul + int(bonus)),
         }
         self.save.set_many({**changes, "stats": stats, "last_seen": time.time()})
         self.hunger, self.mood, self.intimacy = stats["hunger"], stats["mood"], stats["intimacy"]

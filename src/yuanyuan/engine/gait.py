@@ -61,17 +61,28 @@ class Gait:
             self.look = target
         return abs(target-self.look) > .015
 
-    def sample(self, now, direction):
+    def sample(self, now, direction, carrying=False):
+        def poses(name):
+            if carrying and "carry_"+name in self.sm.pixmaps:
+                return self.sm.pixmaps["carry_"+name]
+            return self.sm.pixmaps[name]
+
         if self.transitioning(now):
             name, reverse, face, duration = self.route[0]
-            frames = self.sm.pixmaps[name]
+            frames = poses(name)
             idx = max(0, int((now - self.route_time) / duration * len(frames)))
             idx = min(len(frames)-1, idx)
             return frames[-1-idx if reverse else idx], face
+        if carrying and self.sm.current == "idle":
+            pm = self.sm.current_pixmap()
+            for i, frame in enumerate(self.sm.pixmaps["idle"]):
+                if frame.cacheKey() == pm.cacheKey():
+                    return poses("idle")[i], 1
+            return poses("idle")[0], 1
         if abs(self.look) > .04:
             frames = self.sm.pixmaps["look"]
             return frames[round(abs(self.look)*(len(frames)-1))], 1 if self.look>0 else -1
         if self.sm.current == "walk":
-            frames = self.sm.pixmaps[self.clip or "walk"]
+            frames = poses(self.clip or "walk")
             return frames[round(self.phase*len(frames)) % len(frames)], direction
         return self.sm.current_pixmap(), 1

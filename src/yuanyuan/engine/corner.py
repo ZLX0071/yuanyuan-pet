@@ -8,6 +8,7 @@ from PyQt6.QtCore import QRect, Qt, pyqtSignal
 from PyQt6.QtGui import QPainter
 from PyQt6.QtWidgets import QWidget
 
+from .visits import PICKUP, ROUTES
 from .decor import THEMES, draw_corner
 from .floorplan import anchors, bounds, enabled, paint_item, placement, valid_positions
 
@@ -31,6 +32,8 @@ class Layout:
     automatic: bool = True
     positions: dict = field(default_factory=dict)
     seek: bool = True
+    visits: bool = True
+    welcome: bool = True
 
     @classmethod
     def read(cls, save):
@@ -71,6 +74,7 @@ class LivingCorner(QWidget):
         self.pet, self.save = pet, save
         self.fullscreen, self.busy = fullscreen, busy
         self.settings = Layout.read(save)
+        self.visits = None
         self.life = life
         self.asking = None
         self.request_time = self.save.get(ASKED)
@@ -118,6 +122,8 @@ class LivingCorner(QWidget):
             self.stock_changed.emit()
 
     def changed(self, old, new):
+        if self.visits and self.visits.offer:
+            self.visits.stop()
         if self.asking and new != "hungry":
             if "dismiss_request" in self.pet.actions:
                 self.pet.actions["dismiss_request"](self.asking)
@@ -150,6 +156,8 @@ class LivingCorner(QWidget):
         self.update()
 
     def cancel_trip(self):
+        if self.visits:
+            self.visits.cancel()
         self.satisfied_until = 0.
         if self.trip or self.chasing or self.meal or self.asking:
             self.pet.sm.force("idle")
@@ -168,8 +176,12 @@ class LivingCorner(QWidget):
 
     def idle(self, since, elapsed):
         pet = self.pet
+        if self.visits and self.visits.offer:
+            return True
         if not self.ready():
             return False
+        if self.visits and self.visits.welcome_until > time.monotonic() and self.visits.choose(elapsed):
+            return True
         if (self.life and self.settings.bowls and self.settings.automatic
                 and elapsed >= 5 and time.monotonic() >= self.retry_at):
             kind = self.life.available_need()
@@ -180,6 +192,8 @@ class LivingCorner(QWidget):
                     and "request" in pet.actions):
                 pet.return_home("request")
                 return True
+        if self.visits and self.visits.choose(elapsed):
+            return True
         if pet.sm.current != "idle":
             return False
         if elapsed >= self.doze_after:
@@ -200,10 +214,13 @@ class LivingCorner(QWidget):
 
     def target(self, geo, purpose):
         width = self.pet.width()
-        if purpose == "request":
+        if purpose in ("request", "welcome", "bring", "cuddle"):
             # Approach the front of the desktop without tracking the user's cursor.
             return self.pet._bounded_x(geo.center().x()-width//2, geo), geo.bottom()+1
         pts = anchors(geo, width, self.settings)
+        if purpose == PICKUP:
+            ball = pts["toy"]
+            return self.pet._bounded_x(ball.x()-width//2, geo), ball.y()
         point = pts[purpose if purpose in ("food", "water") else "bed"]
         if purpose == "toy" and ("toy" in self.settings.positions or "bed" in self.settings.positions):
             point = pts["toy"]
@@ -214,6 +231,9 @@ class LivingCorner(QWidget):
     def arrive(self, purpose):
         pet = self.pet
         self.trip = None
+        if self.visits and purpose in ROUTES:
+            self.visits.arrive(purpose)
+            return
         if purpose == "request":
             kind = self.life.missing_need() if self.life else None
             if (kind and self.can_ask() and self.allowed() and pet.sm.roaming and not self.busy()
@@ -270,20 +290,23 @@ class LivingCorner(QWidget):
             self.cancel_trip()
             self.hide()
             return 0
+        if self.visits:
+            self.visits.tick()
+        if self.trip:
+            pet._home_x, pet._home_floor = self.target(geo, self.trip)
+            if pet._home_x != pet.x():
+                pet._walk_dir = 1 if pet._home_x > pet.x() else -1
         resting = self.docked and pet.sm.current in ("sleep", "dozy")
         if self.asking and not pet.sm.roaming:
             self.cancel_trip()
-        if not (resting or self.trip or self.chasing or self.meal or self.asking
+        if not (resting or (self.trip and self.trip not in ("welcome", "cuddle")) or self.chasing or self.meal or self.asking
                 or time.monotonic() < self.satisfied_until or self.settings.mode == "pin"):
             self.hide()
             return 0
         scale = pet.width()/161
         pts = anchors(geo, pet.width(), self.settings)
-        if self.trip:
-            pet._home_x, pet._home_floor = self.target(geo, self.trip)
-            if pet._home_x != pet.x():
-                pet._walk_dir = 1 if pet._home_x > pet.x() else -1
-        self.toy_visible = not (self.chasing or pet.ball.isVisible() or pet.sm.current == "play")
+        self.toy_visible = not (self.chasing or pet.ball.isVisible() or pet.sm.current == "play"
+                                or (self.visits and self.visits.carrying))
         scene = {k: pt for k, pt in pts.items() if enabled(self.settings, k)
                  and (k != "toy" or self.toy_visible) and (k != self.meal or pet.gait.route)}
         if self.scene != scene or getattr(self, "scale", None) != scale:

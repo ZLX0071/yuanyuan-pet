@@ -346,6 +346,9 @@ class CompanionPanel(AnchoredTool):
         if self.window.ball.isVisible():
             return "球球，等我一下！"
         corner = getattr(self.window, "corner", None)
+        if corner and corner.visits and corner.visits.offer:
+            return {"welcome": "等到你啦，真开心！", "cuddle": "想蹭蹭你的手。",
+                    "bring": "想和你一起玩球！"}[corner.visits.offer]
         if corner and corner.asking:
             return "饭盆空了，帮我添粮吧。" if corner.asking == "food" else "水碗空了，帮我加水吧。"
         if corner and (corner.manual_water or corner.meal == "water"):
@@ -364,8 +367,8 @@ class CompanionPanel(AnchoredTool):
             return "肚子咕咕叫了……"
         if getattr(self.life, "hydration", 80) < 30:
             return "想喝一口水……"
-        if self.life.mood < 40:
-            return "想要抱抱。"
+        if self.life.mood < 45:
+            return "摸摸我的耳朵好不好？"
         return "我就在这儿陪你。" if not self.window.sm.roaming else "今天也想和你玩！"
 
     def present(self):
@@ -433,7 +436,15 @@ class CompanionPanel(AnchoredTool):
         left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         life = self.life
         text(p,(21,16,197,37),self.window.pack.name,25,"#fff7e2",True,left)
-        text(p,(22,54,199,23),f"相伴第 {life.day_count()} 天  ·  {life.stage}",13,"#eef5ec",False,left)
+        if self.supplies:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#315860"))
+            p.drawRoundedRect(QRectF(88, 23, 77, 24), 12, 12)
+            text(p,(88,23,77,24),life.feeling,12,"#fff0cc",True)
+        days = f"相伴第 {life.day_count()} 天  ·  {life.stage}"
+        if self.supplies:
+            days += f"  ·  {life.bond}"
+        text(p,(22,54,222,23),days,12 if self.supplies else 13,"#eef5ec",False,left)
         text(p,(22,79,205,23),self.status(),13,"#ffda9a",False,left)
         meters = [("饱食",life.hunger,"#db9340"),("心情",life.mood,"#559780"),
                   ("亲密",life.intimacy,"#d87975")]

@@ -38,6 +38,9 @@ from yuanyuan.engine.animator import GESTURES, StateMachine
 from yuanyuan.engine.outfit import RIG, POSES, Outfit, decorate
 from yuanyuan.engine.wardrobe import Wardrobe
 from yuanyuan.engine.bowls import meal_frame
+from yuanyuan.engine.carry import carry_frame
+from yuanyuan.engine.visits import Visits
+from yuanyuan.sense.presence import idle_seconds
 from yuanyuan.engine.corner import LivingCorner, REQUESTS
 from yuanyuan.engine.corner_dialog import CornerDialog
 from yuanyuan.engine.notes_dialog import NotesDialog
@@ -420,6 +423,11 @@ def _run(argv, app, log_file):
                                    Qt.AspectRatioMode.KeepAspectRatio,
                                    Qt.TransformationMode.SmoothTransformation)
                 scaled.setDevicePixelRatio(dpr)
+                if supports_outfit and name in ("idle", "run", "walk", "rise"):
+                    carried = carry_frame(pm, name, index).scaled(
+                        scaled.size(), transformMode=Qt.TransformationMode.SmoothTransformation)
+                    carried.setDevicePixelRatio(dpr)
+                    result.setdefault("carry_"+name, []).append(carried)
                 if supports_outfit and name == "eat":
                     for kind in ("food", "water"):
                         for full in (True, False):
@@ -600,10 +608,14 @@ def _run(argv, app, log_file):
             on_interact("pet")
         last_pat = now
 
-    def on_interact(iid: str) -> None:
+    def on_interact(iid: str, *, responding=False) -> None:
         bubble.hide()
         sm.note_interaction()  # 菜单交互重置闲置/睡觉计时
-        result = evolution.do(iid)
+        try:
+            result = evolution.do(iid, responding=responding)
+        except (sqlite3.Error, OSError):
+            bubble.show_text("互动没能保存，请检查存档。", 4)
+            return
         if result and result[0] == "__cooldown__":
             bubble.place_above(window.frameGeometry())
             bubble.show_text("（刚刚才做过啦，休息一下嘛）", 5)
@@ -623,12 +635,15 @@ def _run(argv, app, log_file):
                 "bath": ("别忘了帮我吹耳朵呀。", "洗完又是小白云啦！"),
                 "shake": ("拉钩，明天也要一起玩。", "给你一只小爪爪。"),
             }
-            if iid in lines and iid != "pet":
+            if responding:
+                bubble.show_text("好喜欢你摸摸我！" if evolution.intimacy < 40 else "最喜欢靠着你啦！", 3)
+            elif iid in lines and iid != "pet":
                 bubble.show_text(random.choice(lines[iid]), 2.6)
         stage = evolution.check_growth()
         if stage:
             print(f"[成长] 🎉 亲密度够了，缘缘进入「{stage}」！", flush=True)
-            sm.force(pack.startup_state or pack.default_state, 3.0)
+            if not responding:
+                sm.force(pack.startup_state or pack.default_state, 3.0)
             apply_stage_scale()  # 体型跟着长大（N4）
         print(f"[养成] {iid}: {evolution.summary()}", flush=True)
         refresh_tooltip()
@@ -749,6 +764,8 @@ def _run(argv, app, log_file):
         if silent["on"]:
             toggle_silent()
         bubble.hide()
+        if window.corner and window.corner.visits:
+            window.corner.visits.cancel()
         update_pending()
         panel.present()
 
@@ -1190,10 +1207,25 @@ def _run(argv, app, log_file):
     last_reply = {"text": None}
     dnd_holder = {"cfg": load_config(PROJ_ROOT / "data" / "config.json").get("dnd")}  # P0-3 免打扰
 
+    def quiet_for_visits():
+        return (in_dnd(dnd_holder["cfg"], datetime.datetime.now())
+                or QApplication.activeModalWidget() is not None
+                or QApplication.activePopupWidget() is not None)
+
+    def dismiss_visit(line):
+        if bubble._label.text() == line:
+            bubble.hide()
+
+    visits = None
+    if supports_outfit:
+        visits = Visits(window.corner, quiet_for_visits, lambda message: bubble.show_text(message, 11),
+                        dismiss_visit, lambda kind: on_interact(
+                            "play_ball" if kind == "bring" else "pet", responding=True))
+    next_presence = 0.
     retry_after = 0.
 
     def sense_tick() -> None:
-        nonlocal pending_focus, retry_after
+        nonlocal pending_focus, retry_after, next_presence
         now = time.monotonic()
         if hooks is not None:
             moved = hooks["last_move"]()
@@ -1225,7 +1257,16 @@ def _run(argv, app, log_file):
         fullscreen["on"] = poller.is_fullscreen(hwnd)
         if changed:
             aggregator.set_foreground_changed(now)
+        if visits and not args.smoke and now >= next_presence:
+            next_presence = now + 1
+            settings = window.corner.settings
+            enabled = settings.mode != "off" and (settings.visits or settings.welcome)
+            visits.observe(idle_seconds() if enabled else None, now)
         for ev in aggregator.poll(now):
+            # The local welcome also handles a sleeping pet. Never greet twice
+            # or forward that presence event to the proactive chat provider.
+            if visits and ev == "user_return":
+                continue
             sm.on_sense(ev)
             if ev in ("user_return", "work_marathon"):
                 maybe_proactive(ev)
