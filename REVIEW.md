@@ -524,3 +524,16 @@ unset YUANYUAN_AI_API_KEY YUANYUAN_AI_BASE_URL YUANYUAN_AI_MODEL YUANYUAN_AI_TRU
 - Mac Apple Silicon 运行 .venv/bin/python scripts/verify_mac.py，36 组离屏、15 组 Cocoa 检查、成品启动、强制中断恢复通过。额外两次启动成品，核对旧聊天及摘要未改、日记与暂停状态恢复、原养成数据和穿搭保留。应用与 ZIP 解压副本通过 codesign 深度严格验签。仅本地签名，未公证。ZIP SHA-256 为 eff99cea7b74953d8d3af9ac271ac2f6cb4e0d229178ae143528907bfba39fd7。
 - [Windows CI](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52106553587) 在 56a8f89 完成 36 组离屏和 13 组原生检查，核对请求拦截、网络失败、撤销、EXE 重复启动、强制中断恢复、暂停计时和正常退出日志。[Windows x64 附件](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52106553587/artifacts/17974759488) 共 57,138,083 字节，SHA-256 为 ddfe7660ca440e585b583de514ebe56841b247231938be9ec4c186132d90befa。使用托管运行器，未测实体 Windows 多屏混合缩放，未做发行商签名。
 - 通过。下载的 Windows ZIP 与上传记录的 SHA-256 一致，逐项 CRC 校验通过，根目录含 YuanyuanPet.exe。两端的验证均未使用个人存档。
+
+## 对话、情绪和动作联动 · 2026-12-27
+
+基线 78bd89d，功能提交 46fbbf0。Mac 解压后打开缘缘桌宠.app，Windows 解压保留同级文件并运行 YuanyuanPet.exe。右键奶油卷毛缘缘，点「聊天」，保持自由散步和生活角的「偶尔来找我」开启。
+
+- 原有日常邀请会避开聊天窗口。本轮让用户主动发出的短句可以单独触发来访。复用生活角和现有动作，从玩具位置取球、避开聊天窗口到桌面底边等候，或走近歪头蹭蹭、递爪。状态和停止按钮留在聊天窗口，不把聊天原文复制到桌面气泡。吃喝需求、低心情、专注、全屏和免打扰等条件仍生效。
+- 本机匹配，不给模型动作执行权。昨日玩球依赖真实日记，空白或暂停时不编造。临时分享下的再次邀约由用户意愿和已授权的昨日互动确定动作，仅等回复成功后执行。换话题、停止、超时或失去授权均作废。动作开关每份存档独立保存，只读失败仍会在本次运行停用。普通 AI 对话照原规则外发和保存消息，动作识别不另外保存情绪或请求服务。
+- scripts/check_chat_cues.py 检查口令分流、否定、第三人称、引用、记事、闰日、跨日和暂停。scripts/check_chat_actions.py 以模拟时钟操控隔离 Qt 窗口，覆盖拿球、点击追球、蹭蹭优先、递爪、超时不计分、专注中断、静默条件、关闭、拖动、开关和写入失败。修正初次测试时的心情预期，玩球在起始心情 74 时按原配置增加 18 及回应奖励 5，实际为 97，保留原有养成规则。
+- scripts/check_shared_chat.py 以传输替身验证普通 AI 和临时分享。模型回复中包含玩球文字和动作标签也不会执行，用户邀请能在收到对应回复后行动，等待时说“停一下”不会被迟到的回复重新触发。未调用真实模型或个人配置。Mac 核对窄窗口 348 × 484 与默认窗口的开关、状态和回忆说明。20 秒演示由真实 Qt 组件帧合成，使用模拟日记、时钟、点击和分段归窝，右侧标题及统计为演示标注。
+- Mac Apple Silicon 执行 .venv/bin/python scripts/verify_mac.py，38 组离屏和 16 组 Cocoa 检查、成品启动和强制中断恢复通过。另以隔离数据模拟只读回应回滚、静默隐藏、全屏、专注收回和等待中的过期、失败、换话题与停止。两轮启动成品均保留关闭的聊天动作、普通聊天和日记。应用及 ZIP 解压副本通过 codesign 深度严格验签，仅本地签名，未公证。ZIP SHA-256 为 b4c14975750aa847b9868b3e62e43af4e2f312dccde5ca29b638bf984d651afe。
+- [Windows CI](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52108431962) 在 46fbbf0 完成 38 组离屏、14 组原生检查和 EXE 验收。核对模型指令无效、取球和安慰动作、窗口避让、停止后迟到不触发、单实例召回、成品强制中断与重启恢复。[Windows x64 附件](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52108431962/artifacts/17975976251) 共 57,151,165 字节，SHA-256 为 4950e2a4e00b763c30f5fd755dc232f125c64e94dadbe7f4aa5547cc45e3be5a。
+- 限制。仅匹配明确的中文短句，长篇与隐含情绪可能无动作。聊天窗和缘缘位于不同屏幕或两侧都放不下时，缘缘留在自身屏幕底边，可能被窗口遮挡。未做真实模型质量评估，Windows 是托管运行器，未验证实体机混合缩放多屏或发行商签名。
+- 通过。Windows 本地副本与 GitHub 构建的 SHA-256 一致，ZIP 逐项 CRC 校验通过，根目录含 YuanyuanPet.exe。
