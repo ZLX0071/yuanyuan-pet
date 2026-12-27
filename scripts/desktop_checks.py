@@ -1,3 +1,3 @@
 # 明确列入离线检查，防止新加入的服务脚本被误执行。
-OFFLINE = ("dining needs corner fitting wardrobe gestures desktop notes official_calendar inbox companion gait import loader m45 motion offline p0 p1 "
+OFFLINE = ("care supplies dining needs corner fitting wardrobe gestures desktop notes official_calendar inbox companion gait import loader m45 motion offline p0 p1 "
            "panel platform recovery save schedule sense storage timers upgrade14").split()

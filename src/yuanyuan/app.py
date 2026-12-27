@@ -38,7 +38,7 @@ from yuanyuan.engine.animator import GESTURES, StateMachine
 from yuanyuan.engine.outfit import RIG, POSES, Outfit, decorate
 from yuanyuan.engine.wardrobe import Wardrobe
 from yuanyuan.engine.bowls import meal_frame
-from yuanyuan.engine.corner import LivingCorner
+from yuanyuan.engine.corner import LivingCorner, REQUESTS
 from yuanyuan.engine.corner_dialog import CornerDialog
 from yuanyuan.engine.notes_dialog import NotesDialog
 from yuanyuan.engine.reminder_dialog import ReminderDialog
@@ -422,10 +422,11 @@ def _run(argv, app, log_file):
                 scaled.setDevicePixelRatio(dpr)
                 if supports_outfit and name == "eat":
                     for kind in ("food", "water"):
-                        variant = meal_frame(pm, kind, index*1.6).scaled(
-                            scaled.size(), transformMode=Qt.TransformationMode.SmoothTransformation)
-                        variant.setDevicePixelRatio(dpr)
-                        result.setdefault(kind, []).append(variant)
+                        for full in (True, False):
+                            variant = meal_frame(pm, kind, index*1.6, full=full).scaled(
+                                scaled.size(), transformMode=Qt.TransformationMode.SmoothTransformation)
+                            variant.setDevicePixelRatio(dpr)
+                            result.setdefault(kind if full else "empty_"+kind, []).append(variant)
                 frames.append(scaled)
             result[name] = frames
         return result
@@ -612,7 +613,7 @@ def _run(argv, app, log_file):
         if result and result[0] and not fetching:
             if iid == "feed" and window.corner:
                 window.corner.manual_water = False
-                window.corner.meal = None
+                window.corner.clear_meal()
             sm.force(result[0], result[1])
         if result and not fetching and pack.path.name.startswith("yuanyuan") and not focus.on:
             lines = {
@@ -791,7 +792,7 @@ def _run(argv, app, log_file):
             if evolution.consume("water", manual=True):
                 sm.note_interaction()
                 sm.force("eat", 3)
-                window.corner.meal = None
+                window.corner.clear_meal()
                 window.corner.manual_water = True
                 return
             message = "刚喝饱啦！"
@@ -800,15 +801,21 @@ def _run(argv, app, log_file):
         bubble.place_above(window.frameGeometry())
         bubble.show_text(message, 3)
 
+    def dismiss_request(kind):
+        if bubble._label.text() == REQUESTS[kind]:
+            bubble.hide()
+
     if supports_outfit:
+        actions.update(request=lambda kind: bubble.show_text(REQUESTS[kind], 9),
+                       dismiss_request=dismiss_request)
         actions.update(drink=drink, wardrobe=open_wardrobe, gesture=gesture, corner=open_corner)
-    panel = CompanionPanel(window, evolution, actions, focus)
-    if supports_outfit:
-        panel.dress(outfit)
         LivingCorner(window, save, lambda: fullscreen["on"], lambda: (
             panel.isVisible() or bubble.isVisible() or chat_window.isVisible()
             or (wardrobe is not None and wardrobe.isVisible())
             or (corner_dialog is not None and corner_dialog.isVisible())), life=evolution)
+    panel = CompanionPanel(window, evolution, actions, focus)
+    if supports_outfit:
+        panel.dress(outfit)
     actions.update(panel=present, recall=recall, roam=set_roaming, walk=window.take_walk, home=window.return_home,
                    quit=app.quit)
     sense_cfg = dict(pack.sense_cfg or {})

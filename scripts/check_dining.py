@@ -142,6 +142,8 @@ def main(tmp):
         assert not life.need() and not corner.meal
         print("通过：专注中断、原地陪伴、到碗边才补给、缺水优先、饭水不重复")
         advance(2)
+        assert not any(life.stock.values())
+        assert life.refill("water")
         life.hydration = 0
         with patch.object(save, "set_many", side_effect=OSError("readonly")):
             pet.go_home("water")

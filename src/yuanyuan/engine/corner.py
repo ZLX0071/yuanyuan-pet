@@ -4,7 +4,7 @@ import sqlite3
 import sys
 import time
 
-from PyQt6.QtCore import QRect, Qt
+from PyQt6.QtCore import QRect, Qt, pyqtSignal
 from PyQt6.QtGui import QPainter
 from PyQt6.QtWidgets import QWidget
 
@@ -12,6 +12,9 @@ from .decor import THEMES, draw_corner
 from .floorplan import anchors, bounds, enabled, paint_item, placement, valid_positions
 
 KEY = "living_corner.v1"
+ASKED = "living_corner.last_request"
+ASK_INTERVAL = 2*60*60
+REQUESTS = {"food": "饭盆空啦，点我添粮好吗？", "water": "有点渴啦，点我加水好吗？"}
 MODES = {"auto": "按需展开", "pin": "始终展开", "off": "收起"}
 SIDES = {"left": "左下角", "right": "右下角"}
 
@@ -27,6 +30,7 @@ class Layout:
     bowls: bool = True
     automatic: bool = True
     positions: dict = field(default_factory=dict)
+    seek: bool = True
 
     @classmethod
     def read(cls, save):
@@ -53,6 +57,8 @@ def furniture(p, layout, toy):
 
 
 class LivingCorner(QWidget):
+    stock_changed = pyqtSignal()
+
     def __init__(self, pet, save, fullscreen, busy, life=None):
         flags = Qt.WindowType
         super().__init__(None, flags.Tool | flags.FramelessWindowHint | flags.WindowStaysOnTopHint
@@ -66,6 +72,10 @@ class LivingCorner(QWidget):
         self.fullscreen, self.busy = fullscreen, busy
         self.settings = Layout.read(save)
         self.life = life
+        self.asking = None
+        self.request_time = self.save.get(ASKED)
+        self.satisfied_until = 0.
+        self.served_at = 0.
         self.meal = None
         self.manual_water = False
         self.retry_at = 0.
@@ -83,13 +93,46 @@ class LivingCorner(QWidget):
         pet.sm.idle_action = self.idle
         pet.sm.state_changed.connect(self.changed)
 
+    def full(self, kind):
+        return self.life is None or self.life.stock.get(kind, True)
+
+    def refill(self, kind):
+        if not self.life or not self.life.refill(kind):
+            return False
+        self.stock_changed.emit()
+        self.update()
+        self.retry_at = 0.
+        pet = self.pet
+        if self.asking == kind:
+            pet.sm.force("idle")
+        if self.allowed() and not self.asking and pet._press_pos is None and not pet.gait.route:
+            if pet.sm.current == "hungry":
+                pet.sm.force("idle")
+            if pet.sm.current == "idle":
+                pet.sm.play_gesture("thanks")
+        return True
+
+    def clear_meal(self):
+        if self.meal:
+            self.meal = None
+            self.stock_changed.emit()
+
     def changed(self, old, new):
+        if self.asking and new != "hungry":
+            if "dismiss_request" in self.pet.actions:
+                self.pet.actions["dismiss_request"](self.asking)
+            self.asking = None
+        if (self.meal and new == "idle" and time.monotonic()-self.served_at >= 3.9
+                and self.allowed() and not self.busy()):
+            # A short, quiet reaction without resetting the idle clock.
+            self.satisfied_until = time.monotonic()+2
+            self.pet.sm._start_gesture("savor" if self.meal == "food" else "nuzzle", time.monotonic())
         if (self.meal or self.docked or self.chasing or self.trip) and new == "idle":
             if self.pet.geometry().bottom() < self.pet._current_geo().bottom()-2:
                 self.pet._physics.drop()
         if new != "eat":
             self.manual_water = False
-            self.meal = None
+            self.clear_meal()
         if new != "walk":
             self.trip = None
         if new not in ("sleep", "dozy"):
@@ -107,7 +150,8 @@ class LivingCorner(QWidget):
         self.update()
 
     def cancel_trip(self):
-        if self.trip or self.chasing or self.meal:
+        self.satisfied_until = 0.
+        if self.trip or self.chasing or self.meal or self.asking:
             self.pet.sm.force("idle")
         self.trip = None
         self.chasing = False
@@ -128,9 +172,13 @@ class LivingCorner(QWidget):
             return False
         if (self.life and self.settings.bowls and self.settings.automatic
                 and elapsed >= 5 and time.monotonic() >= self.retry_at):
-            kind = self.life.need()
+            kind = self.life.available_need()
             if kind:
                 pet.return_home(kind)
+                return True
+            if (self.settings.seek and self.life.missing_need() and self.can_ask()
+                    and "request" in pet.actions):
+                pet.return_home("request")
                 return True
         if pet.sm.current != "idle":
             return False
@@ -139,14 +187,22 @@ class LivingCorner(QWidget):
             return True
         if (70 <= elapsed < min(99, self.doze_after-15) and self.played_since != since and self.settings.toy
                 and self.settings.autoplay and pet.sm.stats_getter
+                and (not self.life or not self.life.need())
                 and pet.sm.stats_getter().get("hunger", 0) >= 30):
             self.played_since = since
             pet.return_home("toy")
             return True
         return False
 
+    def can_ask(self):
+        t = self.request_time
+        return not (type(t) in (int, float) and 0 < t <= time.time() < t+ASK_INTERVAL)
+
     def target(self, geo, purpose):
         width = self.pet.width()
+        if purpose == "request":
+            # Approach the front of the desktop without tracking the user's cursor.
+            return self.pet._bounded_x(geo.center().x()-width//2, geo), geo.bottom()+1
         pts = anchors(geo, width, self.settings)
         point = pts[purpose if purpose in ("food", "water") else "bed"]
         if purpose == "toy" and ("toy" in self.settings.positions or "bed" in self.settings.positions):
@@ -158,13 +214,31 @@ class LivingCorner(QWidget):
     def arrive(self, purpose):
         pet = self.pet
         self.trip = None
+        if purpose == "request":
+            kind = self.life.missing_need() if self.life else None
+            if (kind and self.can_ask() and self.allowed() and pet.sm.roaming and not self.busy()
+                    and self.settings.seek and self.settings.automatic and self.settings.bowls
+                    and "request" in pet.actions):
+                self.request_time = time.time()
+                try:
+                    self.save.set(ASKED, self.request_time)
+                except (sqlite3.Error, OSError):
+                    pass  # Still throttle locally on a read-only disk.
+                pet.sm.force("hungry", 9)
+                self.asking = kind
+                pet.actions["request"](kind)
+            else:
+                pet.sm.force("idle")
+            return
         if purpose in ("food", "water"):
             self.retry_at = time.monotonic()+6
             try:
                 if (self.allowed() and pet.sm.roaming and self.life and self.settings.automatic
-                        and self.settings.bowls and self.life.consume(purpose)):
+                        and self.settings.bowls and self.life.take_meal(purpose)):
                     pet.sm.force("eat", 4)
+                    self.served_at = time.monotonic()
                     self.meal = purpose
+                    self.stock_changed.emit()
                     return
             except (sqlite3.Error, OSError):
                 self.retry_at = time.monotonic()+120
@@ -197,7 +271,10 @@ class LivingCorner(QWidget):
             self.hide()
             return 0
         resting = self.docked and pet.sm.current in ("sleep", "dozy")
-        if not (resting or self.trip or self.chasing or self.meal or self.settings.mode == "pin"):
+        if self.asking and not pet.sm.roaming:
+            self.cancel_trip()
+        if not (resting or self.trip or self.chasing or self.meal or self.asking
+                or time.monotonic() < self.satisfied_until or self.settings.mode == "pin"):
             self.hide()
             return 0
         scale = pet.width()/161
@@ -233,4 +310,5 @@ class LivingCorner(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         for key, point in self.scene.items():
-            paint_item(painter, self.settings, key, point-self.geometry().topLeft(), self.scale)
+            paint_item(painter, self.settings, key, point-self.geometry().topLeft(), self.scale,
+                       full=self.full(key))

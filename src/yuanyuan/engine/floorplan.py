@@ -74,14 +74,14 @@ def bounds(key, anchor, scale):
     return QRect(anchor.x()-r, anchor.y()-h, 2*r, h)
 
 
-def paint_item(p, layout, key, point, scale):
+def paint_item(p, layout, key, point, scale, full=True):
     p.save()
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.translate(point)
     p.scale(scale, scale)
     if key in ("food", "water"):
         p.translate(0, -4)
-        draw_bowl(p, key)
+        draw_bowl(p, key, full=full)
     else:
         if layout.side == "right":
             p.scale(-1, 1)

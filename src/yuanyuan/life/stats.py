@@ -19,6 +19,7 @@ DEFAULT_INTERACTIONS = {
 }
 DEFAULT_GROWTH = [{"stage": "幼年期", "min_intimacy": 0}]
 MAX_OFFLINE_H = 24.0
+STOCK_KEY = "bowl_stock.v1"
 
 
 def _number(value, default: float, maximum: float = 100.0) -> float:
@@ -42,6 +43,12 @@ class Evolution:
         self.hydration = _number(st.get("hydration"), 80.0)
         self.mood = _number(st.get("mood"), 80.0)
         self.intimacy = _number(st.get("intimacy"), 0.0)
+
+        stock = save.get(STOCK_KEY)
+        if not isinstance(stock, dict):
+            stock = {}
+        # 旧档或损坏项默认有一份，仅明确的布尔 False 表示空碗。
+        self.stock = {kind: stock.get(kind) is not False for kind in ("food", "water")}
 
         self.stage = self._stage_for(self.intimacy)  # 先定阶段，离线播报要用
         self._init_companionship()
@@ -70,11 +77,37 @@ class Evolution:
         if hours > 0 and math.isfinite(hours):
             self._decay(hours)
 
+    def _priority(self, filled: bool | None) -> str | None:
+        """同值时先吃饭。可按碗的状态分别决定寻食或求助。"""
+        needs = (("food", self.hunger), ("water", self.hydration))
+        for kind, value in sorted(needs, key=lambda item: item[1]):
+            if value < 30 and (filled is None or self.stock[kind] is filled):
+                return kind
+        return None
+
     def need(self) -> str | None:
-        """优先照顾较低的一项，同值时先吃饭。"""
-        if min(self.hunger, self.hydration) >= 30:
-            return None
-        return "food" if self.hunger <= self.hydration else "water"
+        return self._priority(None)
+
+    def available_need(self) -> str | None:
+        return self._priority(True)
+
+    def missing_need(self) -> str | None:
+        return self._priority(False)
+
+    def refill(self, kind: str) -> bool:
+        """每碗最多一份，添满不会改变饱食、水分或互动奖励。"""
+        if kind not in ("food", "water") or self.stock[kind]:
+            return False
+        stock = {**self.stock, kind: True}
+        self.save.set(STOCK_KEY, stock)
+        self.stock = stock
+        return True
+
+    def take_meal(self, kind: str) -> bool:
+        """抵达时重查需求，同一事务内扣除一份并更新养成数值。"""
+        if kind is None or kind != self.available_need():
+            return False
+        return self._restore(kind, 80.0, from_bowl=True)
 
     def consume(self, kind: str, *, manual: bool = False) -> bool:
         """自主补给不影响手动互动奖励与冷却。手动喂食仍走 do("feed")。"""
@@ -83,9 +116,17 @@ class Evolution:
                 return False
         elif kind is None or kind != self.need():
             return False
+        return self._restore(kind, 100.0 if manual else 80.0, from_bowl=False)
+
+    def _restore(self, kind: str, level: float, *, from_bowl: bool) -> bool:
         stats = self.as_dict()
-        stats["hunger" if kind == "food" else "hydration"] = 100.0 if manual else 80.0
-        self.save.set_many({"stats": stats, "last_seen": time.time()})
+        stats["hunger" if kind == "food" else "hydration"] = level
+        changes = {"stats": stats, "last_seen": time.time()}
+        if from_bowl:
+            changes[STOCK_KEY] = {**self.stock, kind: False}
+        self.save.set_many(changes)
+        if from_bowl:
+            self.stock = changes[STOCK_KEY]
         self.hunger, self.hydration = stats["hunger"], stats["hydration"]
         return True
 

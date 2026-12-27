@@ -8,6 +8,7 @@ from PyQt6.QtGui import QColor, QFont, QGuiApplication, QLinearGradient, QPainte
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from .outfit import decorate
+from .supply_button import SupplyButton
 
 ALIGN = Qt.AlignmentFlag.AlignCenter
 INK = "#44342e"
@@ -165,7 +166,8 @@ class CompanionPanel(AnchoredTool):
         self.hero = sprite(window.pack, 'idle')
         self.buttons = {}
         self._feedback_until = 0.0
-        self.setFixedSize(376, 434)
+        self.supplies = {}
+        self.setFixedSize(376, 478 if "corner" in actions else 434)
         self.setStyleSheet("""
             QPushButton {background:#f4eee6; color:#503e36; border:0; border-radius:10px;
                          font-size:13px; font-weight:500; padding:0 5px;}
@@ -207,6 +209,13 @@ class CompanionPanel(AnchoredTool):
             button.clicked.connect(lambda _=False: self.run(key))
             r.addWidget(button, 1)
 
+        if "corner" in actions:
+            bowls = row()
+            for kind in ("food", "water"):
+                button = SupplyButton(kind, window.corner, self.show_feedback)
+                self.supplies[kind] = button
+                bowls.addWidget(button, 1)
+                window.corner.stock_changed.connect(button.refresh)
         care = row()
         for key, label, state, color in CARE:
             b = CareButton(label, sprite(window.pack, state), color)
@@ -287,6 +296,8 @@ class CompanionPanel(AnchoredTool):
         QTimer.singleShot(0, self.actions[key])
 
     def refresh(self):
+        for b in self.supplies.values():
+            b.refresh()
         scale = self.window.pack.scale
         for preset, button in self.size_buttons.items():
             button.setEnabled("resize_pet" in self.actions)
@@ -335,6 +346,8 @@ class CompanionPanel(AnchoredTool):
         if self.window.ball.isVisible():
             return "球球，等我一下！"
         corner = getattr(self.window, "corner", None)
+        if corner and corner.asking:
+            return "饭盆空了，帮我添粮吧。" if corner.asking == "food" else "水碗空了，帮我加水吧。"
         if corner and (corner.manual_water or corner.meal == "water"):
             return "咕嘟咕嘟，喝水啦！"
         if corner and corner.trip in ("food", "water"):

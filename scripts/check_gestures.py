@@ -44,6 +44,7 @@ def main():
         origin = pet.pos()
         examples = {
             "stretch": ("excited", 0), "sniff": ("pet", 3), "peek": ("rise", 3),
+            "thanks": ("idle", 5), "savor": ("pet", 3),
             "wave": ("shake", 0), "nap": ("settle", 4), "nuzzle": ("pet", 5),
         }
         assert examples.keys() == GESTURES.keys()
@@ -63,7 +64,7 @@ def main():
             assert len(seen) >= 5 and frames[pose][index].cacheKey() in seen
             assert pet.pos() == origin and not sm.gesturing
             assert sm.current_pixmap().cacheKey() == frames["idle"][0].cacheKey()
-        print("通过：六段点播、关键帧缓存、原地播放、恢复坐姿、拒绝重复点播")
+        print("通过：八段点播、关键帧缓存、原地播放、恢复坐姿、拒绝重复点播")
         assert sm.play_gesture("stretch")
         sm.focus.restore({"deadline": 800}, now)
         sm._tick()

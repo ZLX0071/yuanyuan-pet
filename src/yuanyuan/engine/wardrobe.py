@@ -96,7 +96,7 @@ class Wardrobe(QDialog):
         self.poses = {}
         self.pose_group = QButtonGroup(self)
         for group in ({"front": "正面", "side": "侧身", "run": "小跑", "sleep": "小睡"},
-                      dict(list(GESTURES.items())[:3]), dict(list(GESTURES.items())[3:])):
+                      dict(list(GESTURES.items())[:4]), dict(list(GESTURES.items())[4:])):
             controls = row(preview)
             for key, name in group.items():
                 b = button(controls, name, lambda _, k=key: self.play(k))

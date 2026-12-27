@@ -365,6 +365,8 @@ class PetWindow(QWidget):
             kind = self.corner.meal if self.corner else None
             if self.corner and self.corner.manual_water:
                 kind = "water"
+            if kind and self.corner.meal and now-self.corner.served_at >= 2.75:
+                kind = "empty_"+kind
             frames = self.sm.pixmaps.get(kind)
             if frames:
                 pm = frames[int((now-self.sm._frame_t0)*3) % len(frames)]
@@ -525,6 +527,9 @@ class PetWindow(QWidget):
         else:
             self._touch_time = time.monotonic()
             self._anim_timer.start(33)
+            if self.corner and self.corner.asking and "panel" in self.actions:
+                self.actions["panel"]()
+                return
             sleeping = self.sm.current in ("sleep", "dozy")
             self.sm.on_event("click")
             if self.gait.enabled and sleeping:

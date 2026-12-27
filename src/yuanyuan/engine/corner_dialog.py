@@ -1,4 +1,4 @@
-"""Local-only furniture preview. Nothing moves or persists until Apply."""
+"""Local furniture draft. Only explicit bowl refills take effect immediately."""
 from dataclasses import replace
 import sqlite3
 
@@ -11,6 +11,7 @@ from .corner import MODES, SIDES, THEMES, furniture
 from .outfit import decorate
 from .arrangement import Arrangement
 from .bowls import draw_bowl
+from .supply_button import SupplyButton
 from .floorplan import anchors, enabled, paint_item
 
 
@@ -59,8 +60,17 @@ class CornerDialog(QDialog):
         self.scene.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.scene.setAccessibleName("小窝与玩具预览")
         self.scene.setObjectName("scene")
-        self.scene.setFixedHeight(max(94, min(170, self.screen().availableGeometry().height()-490)))
+        self.scene.setFixedHeight(max(94, min(170, self.screen().availableGeometry().height()-535)))
         layout.addWidget(self.scene)
+        self.supplies = {}
+        if corner.life:
+            stock = row()
+            stock.addWidget(QLabel("即时补给"))
+            for kind in ("food", "water"):
+                button = SupplyButton(kind, corner, self.report)
+                self.supplies[kind] = button
+                stock.addWidget(button, 1)
+            corner.stock_changed.connect(self.preview)
         self.buttons = {}
         for key, title, choices in (("mode", "显示", MODES), ("side", "位置", SIDES),
                                      ("theme", "布艺", THEMES)):
@@ -93,6 +103,17 @@ class CornerDialog(QDialog):
                 check.toggled.connect(lambda on, k=key: self.choose(k, on))
                 self.checks[key] = check
                 line.addWidget(check, 1)
+        seek = QPushButton()
+        seek.setAccessibleName("空碗时主动求助")
+        seek.setToolTip("饿了或渴了却没有饭水时，走到屏幕下方求助。两小时内最多一次。")
+        seek.setAutoDefault(False)
+        seek.setCheckable(True)
+        seek.setText("空碗求助")
+        seek.toggled.connect(lambda on: seek.setText(("✓ " if on else "")+"空碗求助"))
+        seek.setChecked(self.draft.seek)
+        seek.toggled.connect(lambda on: self.choose("seek", on))
+        self.checks["seek"] = seek
+        line.addWidget(seek, 1)
         self.arrange = QPushButton("自由摆放")
         self.arrange.setAutoDefault(False)
         self.arrange.clicked.connect(self.edit)
@@ -129,14 +150,20 @@ class CornerDialog(QDialog):
         self.draft = replace(self.draft, **{name: value})
         self.preview()
 
+    def report(self, message):
+        self.note.setText(message)
+
     def preview(self):
+        for button in self.supplies.values():
+            button.refresh()
         settings = self.draft
         active = settings.mode != "off"
         for (slot, _), button in self.buttons.items():
             button.setEnabled(active or slot == "mode")
         for key, check in self.checks.items():
             check.setEnabled(active and (key != "autoplay" or settings.toy)
-                             and (key != "automatic" or settings.bowls))
+                             and (key != "automatic" or settings.bowls)
+                             and (key != "seek" or (settings.bowls and settings.automatic)))
         self.arrange.setEnabled(active)
         text = {"auto": "回窝、追球或吃喝时展开，离开后自动收起。",
                 "pin": "生活角保持显示。专注、静默或全屏时会收起。",
@@ -160,7 +187,7 @@ class CornerDialog(QDialog):
             pts = anchors(geo, pet.width(), settings)
             for key, point in pts.items():
                 if enabled(settings, key):
-                    paint_item(p, settings, key, point, pet.width()/161)
+                    paint_item(p, settings, key, point, pet.width()/161, full=self.corner.full(key))
             p.translate(pts["bed"])
             p.scale(pet.width()/161, pet.width()/161)
             cx, bottom = 0, -23
@@ -173,7 +200,7 @@ class CornerDialog(QDialog):
                     for x, kind in ((279, "food"), (339, "water")):
                         p.save()
                         p.translate(x if left else 376-x, 96)
-                        draw_bowl(p, kind)
+                        draw_bowl(p, kind, full=self.corner.full(kind))
                         p.restore()
                 p.translate((0 if left else 116) if settings.bowls else 58, 0)
                 furniture(p, settings, True)
@@ -185,6 +212,12 @@ class CornerDialog(QDialog):
                          Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
         img.setDevicePixelRatio(ratio)
         self.scene.setPixmap(img)
+
+    def done(self, result):
+        if self.supplies:
+            self.corner.stock_changed.disconnect(self.preview)
+            self.supplies.clear()
+        super().done(result)
 
     def save(self):
         try:

@@ -47,7 +47,7 @@ class Board(QWidget):
                 p.drawPoint(x, y)
         pts, scale = self.mapping()
         for key, pt in pts.items():
-            paint_item(p, self.dialog.draft, key, pt, scale)
+            paint_item(p, self.dialog.draft, key, pt, scale, full=self.dialog.corner.full(key))
         p.setPen(QPen(QColor("#256958"), 2, Qt.PenStyle.DashLine))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRoundedRect(bounds(self.selected, pts[self.selected], scale).adjusted(-3,-3,3,3), 7, 7)
@@ -102,6 +102,7 @@ class Arrangement(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
         self.setWindowTitle("自由摆放")
+        self.corner = parent.corner
         self.geo = parent.corner.pet._current_geo()
         self.pet_width = parent.corner.pet.width()
         self.draft = parent.draft

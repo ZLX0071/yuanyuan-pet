@@ -12,10 +12,36 @@ def _glaze(*colors):
     return gradient
 
 
-def _contents(p, water, phase):
+def _empty_interior(p, water, surface):
+    # The back wall sits in shadow. The near lip reflects the cream glaze.
+    wall = QLinearGradient(0, -23, 0, -16)
+    wall.setColorAt(0, QColor("#516f83" if water else "#a76143"))
+    wall.setColorAt(.48, QColor("#cbdcde" if water else "#f0d5b7"))
+    wall.setColorAt(1, QColor("#fffdf3"))
+    p.fillPath(surface, wall)
+    p.setBrush(QColor("#fdfbf1"))
+    p.drawEllipse(QPointF(0, -18.25), 11.8, 1.9)
+    if water:
+        for x, y, r in ((-9, -19, 1.4), (-6.2, -18.5, .7), (12, -20.4, .85)):
+            p.setBrush(QColor("#5398b7"))
+            p.drawEllipse(QPointF(x, y), r, .72*r)
+            p.setBrush(QColor("#d4ffff"))
+            p.drawEllipse(QPointF(x-.22*r, y-.19*r), .6*r, .35*r)
+    else:
+        for x, y, r in ((-7, -18, .65), (7, -18.8, 1.1), (9.5, -19.6, .57)):
+            p.setBrush(QColor("#b86932"))
+            p.drawEllipse(QPointF(x, y), r, .75*r)
+            p.setBrush(QColor("#f7b970"))
+            p.drawEllipse(QPointF(x-.2*r, y-.23*r), .68*r, .35*r)
+
+
+def _contents(p, water, phase, full):
     surface = QPainterPath()
     surface.addEllipse(QPointF(0, -19.5), 16.7, 3.55)
     p.setClipPath(surface, Qt.ClipOperation.IntersectClip)
+    if not full:
+        _empty_interior(p, water, surface)
+        return
     if water:
         blue = QLinearGradient(0, -23, 0, -16)
         blue.setColorAt(0, QColor("#27759c"))
@@ -46,7 +72,7 @@ def _contents(p, water, phase):
             p.drawEllipse(QPointF(x - .6, y - .65), .85, .36)
 
 
-def draw_bowl(p: QPainter, kind: str, phase: float = 0.0):
+def draw_bowl(p: QPainter, kind: str, phase: float = 0.0, full: bool = True):
     """Draw a 44-unit bowl with its bottom centre at the current origin."""
     water = kind == "water"
     edge, shade, mid, light, pearl = (
@@ -72,12 +98,12 @@ def draw_bowl(p: QPainter, kind: str, phase: float = 0.0):
         for x, y in ((-3, -10), (-1.1, -11.7), (1.1, -11.7), (3, -10)):
             p.drawEllipse(QPointF(x, y), .9, 1.1)
         p.drawEllipse(QPointF(0, -8), 2.45, 1.85)
-        _contents(p, water, phase)
+        _contents(p, water, phase, full)
     finally:
         p.restore()
 
 
-def meal_frame(pm: QPixmap, kind: str, phase: float = 0.0) -> QPixmap:
+def meal_frame(pm: QPixmap, kind: str, phase: float = 0.0, full: bool = True) -> QPixmap:
     """Replace the baked-in bowl on either silk eat pose after dressing."""
     if (pm.width(), pm.height()) != (484, 380) or kind not in ("food", "water"):
         return pm
@@ -102,7 +128,7 @@ def meal_frame(pm: QPixmap, kind: str, phase: float = 0.0) -> QPixmap:
         p.setClipPath(mask)
         p.translate(249.5, 375)
         p.scale(3.1, 3.1)
-        draw_bowl(p, kind, phase)
+        draw_bowl(p, kind, phase, full)
     finally:
         p.end()
     return result
