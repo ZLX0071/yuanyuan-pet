@@ -9,6 +9,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
 
@@ -18,6 +19,8 @@ def exercise():
     from yuanyuan.engine.companion import CompanionPanel
     from yuanyuan.engine.wardrobe import Wardrobe
     from yuanyuan.engine.corner_dialog import CornerDialog
+    from yuanyuan.engine.arrangement import Arrangement
+    from yuanyuan.engine.corner import Layout
 
     def drive():
         qt = QApplication.instance()
@@ -38,7 +41,20 @@ def exercise():
         panel.buttons["corner"].click()
         QTest.qWait(60)
         corner_dialog().buttons["mode", "pin"].click()
+        def move_bowl():
+            editor = qt.activeModalWidget()
+            if isinstance(editor, Arrangement):
+                editor.buttons["water"].click()
+                QTest.mouseClick(editor.board, Qt.MouseButton.LeftButton,
+                                 pos=editor.board.area().center())
+                editor.apply.click()
+
+        QTimer.singleShot(100, move_bowl)
+        corner_dialog().arrange.click()
+        assert "water" in corner_dialog().draft.positions and not pet.corner.settings.positions
         corner_dialog().apply.click()
+        assert Layout.read(pet.corner.save) == pet.corner.settings
+        assert "water" in pet.corner.settings.positions
         assert pet.corner.isVisible()
         menu["生活角…"].trigger()
         assert corner_dialog().draft.mode == "pin"
@@ -77,9 +93,14 @@ def exercise():
         if len(sys.argv) > 1:
             assert panel.grab().save(str(Path(sys.argv[1]) / "panel.png"))
         panel.present()
+        # Smoke mode advances a minute every second. Observe the value synchronously
+        # before the next life tick can legitimately lower it.
+        at_drink = []
+        pet.sm.state_changed.connect(lambda old, new: at_drink.append(
+            (new, pet.corner.life.hydration, pet.corner.save.get("stats")["hydration"])))
         panel.buttons["drink"].click()
         QTest.qWait(70)
-        assert pet.corner.manual_water and pet.corner.life.hydration == 100
+        assert pet.corner.manual_water and ("eat", 100, 100) in at_drink
         assert pet.sm.pixmaps["water"][0].toImage() != pet.sm.pixmaps["food"][0].toImage()
         pet.sm.force("idle")
         menu["日常动作"].menu().actions()[0].trigger()
