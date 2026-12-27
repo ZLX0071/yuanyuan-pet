@@ -20,7 +20,8 @@ sprites = ROOT / "pets/yuanyuan-silk/sprites"
 fmt = QImage.Format.Format_ARGB32_Premultiplied
 
 
-def render(pm, state, index, t, mirror=False, expected=True, stroke=0., expression=""):
+def render(pm, state, index, t, mirror=False, expected=True, stroke=0., expression="",
+           style="", strength=0.):
     frame = QImage(pm.size(), fmt)
     frame.fill(0)
     frame.setColorSpace(pm.toImage().colorSpace())
@@ -32,7 +33,8 @@ def render(pm, state, index, t, mirror=False, expected=True, stroke=0., expressi
         p.scale(-1, 1)
     transform = p.transform()
     try:
-        result = paint_portrait(p, pm, state, index, t, stroke=stroke, expression=expression)
+        result = paint_portrait(p, pm, state, index, t, stroke=stroke, expression=expression,
+                                style=style, strength=strength)
         assert result is expected, (state, index, t)
         assert p.transform() == transform
     finally:
@@ -52,16 +54,26 @@ def check(pm, state, index):
     left, right = (render(pm, state, index, 1.0, stroke=d) for d in (-1, 1))
     assert (left == right) == (state == "sleep")
     moods = [render(pm, state, index, 0., expression=e) for e in ("quiet", "joy", "curious")]
-    if state == "sleep":
-        assert moods == [a]*3
-    else:
+
+    def compare(variants, baseline, label):
+        if state == "sleep":
+            assert variants == [baseline]*len(variants)
+            return
         for x, y, rw, rh in ((176, 90, 138, 87), (115, 139, 65, 71), (204, 249, 76, 39)):
             region = tuple(round(v*w/484) for v in (x, y, rw, rh))
-            variants = [frame.copy(*region) for frame in (a, *moods)]
-            assert all(v not in variants[:i] for i, v in enumerate(variants)), (state, index, w, x)
+            crops = [frame.copy(*region) for frame in (baseline, *variants)]
+            assert all(v not in crops[:i] for i, v in enumerate(crops)), (state, index, label, w, x)
+
+    compare(moods, a, "expression")
+    styled = []
+    for mood in ("", "quiet", "joy", "curious"):
+        variants = [render(pm, state, index, .55, expression=mood, style=style, strength=1.)
+                    for style in ("pet", "play_ball", "shake")]
+        compare(variants, render(pm, state, index, .55, expression=mood), mood)
+        styled.extend(variants)
     assert render(pm, state, index, 0.) == a and pm.cacheKey() == key
     assert original == pm.toImage().convertToFormat(fmt)
-    for frame in (a, b, left, right, *moods):
+    for frame in (a, b, left, right, *moods, *styled):
         assert frame.copy(*feet) == original.copy(*feet), (state, index, w)
         for x in range(198, 299, 10):
             for y in range(222, 317, 6):
@@ -97,13 +109,29 @@ for mood in ("quiet", "joy", "curious"):
         _expression(image, "idle", index, .5, 0., mood)
         eyes = (196, 104, 40, 28)
         assert (image.copy(*eyes) == original.copy(*eyes)) == (index == 2)
+for style in ("pet", "play_ball", "shake"):
+    for strength in (0., -1., float("nan"), float("inf")):
+        assert render(raw, "idle", 0, 1., style=style, strength=strength) == render(raw, "idle", 0, 1.)
+    full = render(raw, "idle", 0, 1., style=style, strength=1.)
+    assert full == render(raw, "idle", 0, 1., style=style, strength=2.)
+    assert full != render(raw, "idle", 0, 1., style=style, strength=.5)
+    assert full.mirrored(True, False) == render(raw, "idle", 0, 1., True, style=style, strength=1.)
+    closed = QPixmap(str(sprites / "idle/02.png")).toImage().convertToFormat(fmt)
+    before = closed.copy(201, 124, 20, 9)
+    _expression(closed, "idle", 2, .5, 0., "", style, 1.)
+    assert closed.copy(201, 124, 20, 9) == before
+assert render(raw, "idle", 0, 1., style="other", strength=1.) == render(raw, "idle", 0, 1.)
+print("✓ 三种偏好与日常、安静、好奇、开心叠加，强度限幅、闭眼、睡眠、镜像和未知偏好回退")
+
 # The highest hat must stay on the canvas, including between key poses.
 hat = decorate(QPixmap(str(sprites / "pet/03.png")), "pet", 3, Outfit("cap"))
 hat = hat.scaledToWidth(135, Qt.TransformationMode.SmoothTransformation)
 for tick in range(27):
     for stroke in (-1., 0., 1.):
-        frame = render(hat, "pet", 3, tick/4, stroke=stroke, expression="joy")
-        assert all(frame.pixel(x, 0) == 0 for x in range(frame.width())), (tick, stroke)
+        for style in ("", "pet", "play_ball", "shake"):
+            frame = render(hat, "pet", 3, tick/4, stroke=stroke, expression="joy",
+                           style=style, strength=1.)
+            assert all(frame.pixel(x, 0) == 0 for x in range(frame.width())), (tick, stroke, style)
 print("✓ 闭眼不补光，睁眼形态变化，仰头抚摸的帽顶未裁切")
 
 

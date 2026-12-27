@@ -9,7 +9,8 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtGui import QPixmap
 
 from ..content.models import Behavior, PetPack
-from .motion import CLIPS, EXPRESSIONS, GESTURES as GESTURES, available_gestures, idle_timing
+from ..life.journal import NEUTRAL
+from .motion import greeting, CLIPS, EXPRESSIONS, GESTURES as GESTURES, available_gestures, idle_timing
 
 EVENT_TRIGGERS = {"click", "double_click", "drag_start", "drag_end"}
 AUTO_TRIGGERS = {"random", "idle_time", "stat"}
@@ -38,6 +39,7 @@ class StateMachine(QObject):
         self.gestures = available_gestures(pack, pixmaps)
         self._spontaneous = tuple(k for k in self.gestures if k not in EXPRESSIONS)
         self.subtle_motion = pack.path.name == "yuanyuan-silk"
+        self.journal_source = None
         self._idle_cycle = None
         self._gesture = None
         self._next_gesture = self._frame_t0 + random.uniform(55, 95) if self._spontaneous else float("inf")
@@ -49,6 +51,13 @@ class StateMachine(QObject):
     @property
     def gesturing(self) -> bool:
         return self._gesture is not None
+
+    @property
+    def manner(self):
+        if not self.subtle_motion or not self.journal_source or (self.focus and self.focus.on):
+            return NEUTRAL
+        journal = self.journal_source()
+        return journal.manner if journal else NEUTRAL
 
     @property
     def expression(self) -> str:
@@ -79,7 +88,9 @@ class StateMachine(QObject):
             return None
         if self.focus is None or not self.focus.on:
             ms = (now - self._frame_t0) * 1000
-            for name, index, duration in CLIPS[self._gesture]:
+            steps = (greeting(self.manner, self.pixmaps) if self._gesture == "greet"
+                     else CLIPS[self._gesture])
+            for name, index, duration in steps:
                 if ms < duration:
                     return self.pixmaps[name][index]
                 ms -= duration
@@ -156,6 +167,14 @@ class StateMachine(QObject):
         return now - getattr(b, "_last_fired", -1e18) >= b.cooldown
 
     # ---- 决策 ----
+    def _idle_choices(self):
+        # Bias the existing low-frequency slot, never schedule another visit.
+        manner = self.manner
+        preferred = {"pet": ("nuzzle", "savor"), "play_ball": ("stretch", "peek"),
+                     "shake": ("wave", "thanks")}.get(manner.style, ())
+        extra = tuple(k for k in preferred if k in self._spontaneous)
+        return self._spontaneous + extra * round(manner.strength*2)
+
     def _tick(self) -> None:
         now = time.monotonic()
         if self.gesturing and self._gesture_frame(now) is not None:
@@ -200,7 +219,7 @@ class StateMachine(QObject):
                     return
         if (self._spontaneous and self.current == "idle" and now >= self._next_gesture
                 and now - self._last_interaction >= 25):
-            self._start_gesture(random.choice(self._spontaneous), now)
+            self._start_gesture(random.choice(self._idle_choices()), now)
 
     def _can_fire(self, b: Behavior) -> bool:
         if self._locked:

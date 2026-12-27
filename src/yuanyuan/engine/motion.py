@@ -78,6 +78,29 @@ CLIPS = {
 }
 
 
+# Keep the anticipation and recovery identical. The middle 1.51 seconds
+# can change even during a greeting without changing its end time.
+_HELLO = {
+    "pet": (("pet", 4, 150), ("pet", 5, 400), ("pet", 4, 140),
+            ("pet", 1, 140), ("pet", 2, 180), ("pet", 0, 350), ("pet", 2, 150)),
+    "play_ball": (("settle", 1, 145), ("settle", 2, 135), ("excited", 0, 405),
+                  ("settle", 2, 140), ("excited", 0, 375), ("settle", 2, 160),
+                  ("settle", 1, 150)),
+    "shake": (("shake", 2, 140), ("shake", 1, 185), ("shake", 0, 835),
+              ("shake", 1, 185), ("shake", 2, 165)),
+}
+_GREETINGS = {k: CLIPS["greet"][:7] + middle + CLIPS["greet"][14:]
+              for k, middle in _HELLO.items()}
+
+
+def greeting(manner, pixmaps):
+    if manner.established and manner.style in _GREETINGS:
+        steps = _GREETINGS[manner.style]
+        if all(index < len(pixmaps.get(name, ())) for name, index, _ in steps):
+            return steps
+    return CLIPS["greet"]
+
+
 def available_gestures(pack, pixmaps):
     if pack.path.name != "yuanyuan-silk":
         return ()

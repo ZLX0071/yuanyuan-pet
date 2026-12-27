@@ -2,6 +2,7 @@
 from PyQt6.QtCore import QRectF
 from PyQt6.QtGui import QImage, QPainter, QPixmap
 
+from .crossing import separate
 from .portrait import _blend, _mask
 
 # One pose between each pair of consecutive drawings, including 11 → 0.
@@ -11,16 +12,16 @@ from .portrait import _blend, _mask
 _KEYS = {
     "walk": (
         (-2, 8, -5, -3, 3), (-1, 7, -7, -9, 0),
-        (-1, 14, -4, -4, 0), (1, 10, 5, -5, 0),
+        (-1, -16, 0, -4, 0), (1, -13, -5, -5, 0),
         (2, 11, 4, -10, 0), (0, -3, 0, 12, -7),
-        (-2, -4, 0, 16, 2), (-2, -6, 0, 6, 0),
+        (-2, -4, 0, -19, 2), (-2, -6, 0, -22, 0),
         (1, -5, 0, 14, -9), (2, -9, 0, -13, 1),
         (1, -4, 3, -5, 0), (-1, -6, 3, -3, 0),
     ),
     "run": (
         (10, 9, 9, -6, 12), (7, 17, 3, -18, 16),
-        (2, 23, -6, -13, 0), (5, 8, 5, -16, 0),
-        (-6, -8, 0, -8, 0), (-5, 0, 0, 15, 2),
+        (2, 23, -6, -13, 0), (5, 21, 7, -16, 0),
+        (-6, -8, 0, -8, 0), (-5, 0, 0, 7, 1),
         (-8, -7, 0, 19, -5), (-9, -9, 0, 11, -7),
         (-1, -9, -7, 5, -7), (-4, -6, -8, 6, -7),
         (-5, -5, -6, -4, -3), (6, 4, 10, -2, 5),
@@ -33,6 +34,7 @@ def half_step(pm, clip, index):
     lift, hind_x, hind_y, fore_x, fore_y = _KEYS[clip][index]
     source = pm.toImage().convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
     source.setDevicePixelRatio(1)
+    source = separate(source, clip, index)
     w, h = source.width(), source.height()
     joint_y = 235 if clip == "walk" else 248
 

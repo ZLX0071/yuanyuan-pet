@@ -95,6 +95,42 @@ def check(path, clock):
     assert recent.preference is None and len(recent.days) == 4
     clock.return_value = TODAY
 
+    # Long-term manner uses a separate horizon and never changes the stored schema.
+    assert not load({day(0): {"pet": 999}}).manner.style
+    equal = load({day(a): {"pet": 3, "shake": 3} for a in range(24)})
+    assert not equal.manner.style
+    for kind in ("stroke", "play_ball", "shake"):
+        learned = load({day(a): {kind: 1} for a in range(4)})
+        assert learned.manner.style == ("pet" if kind == "stroke" else kind)
+        assert not learned.manner.established
+        young = learned.manner.strength
+        learned = load({day(a): {kind: 1} for a in range(18)})
+        usual = learned.manner
+        assert usual.established and young < usual.strength <= 1
+        assert Journal(db).manner == usual
+        assert learned.record("feed").manner == usual
+        assert set(learned.data) == {"enabled", "days", "replies"}
+        clock.return_value = TODAY+timedelta(days=16)
+        assert learned.preference is None and 0 < learned.manner.strength < usual.strength
+        clock.return_value = TODAY+timedelta(days=42)
+        assert not learned.manner.style
+        clock.return_value = TODAY
+        assert learned.manner == usual
+        with patch.object(db, "set", side_effect=OSError("readonly")):
+            try:
+                learned.clear()
+            except OSError:
+                pass
+            else:
+                raise AssertionError("expected write failure")
+        assert learned.manner == usual
+        assert learned.set_enabled(False) and not Journal(db).manner.style
+        assert learned.set_enabled(True) and learned.manner == usual
+        assert learned.forget(day(4)) and learned.manner.days == 17
+        assert learned.clear() and not learned.manner.style
+    changed = load({day(a): {"shake" if a < 14 else "pet": 1} for a in range(28)})
+    assert changed.manner.style == "shake"
+    print("通过：42 天表达、跨日学习、淡化、转变、暂停、只读与重启")
     for bad in (None, 7, True, [], "bad", {"days": [], "replies": 3}):
         db.set(KEY, bad)
         assert Journal(db).days == {}

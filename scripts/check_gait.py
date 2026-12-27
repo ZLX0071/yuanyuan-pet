@@ -122,6 +122,28 @@ if silk:
 
     from yuanyuan.engine.inbetweens import half_step
 
+    # Compare each crossing with the same half step without depth mattes.
+    # The ball and clothing above the joint must be identical. A distinct
+    # silhouette must remain at desktop size as well as at atlas resolution.
+    for clip, indices in (("walk", (2, 3, 6, 7)), ("run", (3, 5))):
+        for i in indices:
+            original = QPixmap(str(pack.states[clip].frame_paths[i]))
+            for art in (frames[clip][i], carry_frame(original, clip, i)):
+                with patch("yuanyuan.engine.inbetweens.separate", lambda img, *_: img):
+                    flat = half_step(art, clip, i).toImage()
+                depth = half_step(art, clip, i).toImage()
+                w, h = depth.width(), depth.height()
+                top = int(245*h/380)
+                assert depth.copy(0, 0, w, top) == flat.copy(0, 0, w, top)
+                assert depth.createAlphaMask() != flat.createAlphaMask(), (clip, i, w)
+                # Smooth downsampling retains faint fringe on the last row.
+                assert depth.copy(0, h-1, w, 1) == flat.copy(0, h-1, w, 1)
+                assert max(depth.pixelColor(x, h-1).alpha() for x in range(w)) < 16
+                if clip == "walk" and i in (2, 3):
+                    fore = (int(220*w/484), top, w//2, h-top)
+                    assert depth.copy(*fore) == flat.copy(*fore)
+    print("✓ 六个交叉姿势独立轮廓、前掌承重、叼球与上身保护")
+
     def expanded(gait, clip):
         gait.switch("idle", "walk", 0, 1)
         gait.clip = clip

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import copy
+from dataclasses import dataclass
 from datetime import date, timedelta
 
 KEY = "companion_journal.v1"
@@ -25,9 +26,49 @@ def _mapping(value):
     return value if isinstance(value, dict) else {}
 
 
+@dataclass(frozen=True)
+class Manner:
+    """A derived expression, never an extra saved profile."""
+    style: str = ""
+    strength: float = 0.
+    days: int = 0
+
+    @property
+    def established(self):
+        return self.strength >= .45
+
+
+NEUTRAL = Manner()
+HORIZON = 42
+
+
+def _manner(days, today):
+    # Share one vote across a day's activities. A hundred clicks in an
+    # afternoon must not outweigh weeks spent playing together.
+    scores = dict.fromkeys(SOCIAL, 0.)
+    active = dict.fromkeys(SOCIAL, 0)
+    for age in range(HORIZON):
+        row = days.get((today - timedelta(days=age)).isoformat())
+        if not row:
+            continue
+        counts = {k: min(DAILY_CAP, row.get(k, 0) + (row.get("stroke", 0) if k == "pet" else 0))
+                  for k in SOCIAL}
+        total = sum(counts.values())
+        if total:
+            for k, n in counts.items():
+                active[k] += int(n > 0)
+                scores[k] += n / total * (1-age/HORIZON)
+    first, second, _ = sorted(SOCIAL, key=scores.get, reverse=True)
+    lead = scores[first] - scores[second]
+    if active[first] < 4 or scores[first] < 2 or lead < scores[first]*.2:
+        return NEUTRAL
+    return Manner(first, min(1., lead/12), active[first])
+
+
 class Journal:
     def __init__(self, save):
         self._save = save
+        self._manner_cache = None
         raw = _mapping(save.get(KEY))
         self.enabled = raw.get("enabled", True) is True
         self._days = {}
@@ -74,6 +115,7 @@ class Journal:
         today = _today()
         data = self._snapshot(today)
         draft = copy(self)
+        draft._manner_cache = None
         draft._days, draft._replies = data["days"], data["replies"]
         if not self.enabled or type(kind) is not str or kind not in LABELS:
             return draft
@@ -87,6 +129,7 @@ class Journal:
 
     def _commit(self, data):
         self._save.set(KEY, data)
+        self._manner_cache = None
         self.enabled = data["enabled"]
         self._days, self._replies = data["days"], data["replies"]
         return True
@@ -109,6 +152,15 @@ class Journal:
     def clear(self):
         # 即使可见记录为空，也覆盖库中可能尚未清掉的过期数据。
         return self._commit({"enabled": self.enabled, "days": {}, "replies": {}})
+
+    @property
+    def manner(self):
+        if not self.enabled:
+            return NEUTRAL
+        today = _today()
+        if self._manner_cache is None or self._manner_cache[0] != today:
+            self._manner_cache = today, _manner(self._days, today)
+        return self._manner_cache[1]
 
     @property
     def preference(self):

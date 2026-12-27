@@ -1094,7 +1094,7 @@ def _run(argv, app, log_file):
         if window.corner.visits:
             window.corner.visits.cancel()
         if diary is None:
-            diary = JournalDialog(evolution)
+            diary = JournalDialog(evolution, sm)
             diary.privacy_changed.connect(lambda: refresh_recall(reset=True))
         diary.open_page()
 
@@ -1136,10 +1136,13 @@ def _run(argv, app, log_file):
     if supports_outfit:
         actions.update(request=lambda kind: bubble.show_text(REQUESTS[kind], 9),
                        dismiss_request=dismiss_request)
+        sm.journal_source = lambda: evolution.journal
         sm.subtle_motion = save.get("subtle_motion.v1", True) is not False
 
         def set_subtle(enabled):
             sm.subtle_motion = enabled
+            if diary is not None and diary.isVisible():
+                diary.check_new()
             window.update()
             try:
                 save.set("subtle_motion.v1", enabled)

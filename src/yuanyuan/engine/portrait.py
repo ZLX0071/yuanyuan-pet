@@ -30,9 +30,10 @@ def _mask(width, height, *ramps):
 
 
 @lru_cache(maxsize=8)
-def _head_mask(width, height, expressive):
+def _head_mask(width, height, expressive, styled):
     # Let the ears clear the shoulders, while blending the collar higher up.
-    mask = _mask(width, height, ((0, 218), (0, 248))).copy()
+    seam = (204, 220) if styled else (218, 248)
+    mask = _mask(width, height, ((0, seam[0]), (0, seam[1]))).copy()
     # Extra lean can otherwise duplicate the edge of a shirt under the ears.
     collar = (_mask(width, height, ((0, 191), (0, 174)),
                     ((166, 0), (143, 0)), ((332, 0), (352, 0))) if expressive else
@@ -45,7 +46,7 @@ def _head_mask(width, height, expressive):
     return mask
 
 
-def _layers(width, height, sleeping, tilt, expressive):
+def _layers(width, height, sleeping, tilt, expressive, styled):
     def mask(*ramps):
         return _mask(width, height, *ramps)
 
@@ -55,7 +56,7 @@ def _layers(width, height, sleeping, tilt, expressive):
         left = mask(((207, 0), (267, 0)), ((0, 269), (0, 202)))
         right = mask(((424, 0), (378, 0)), ((0, 264), (0, 210)))
     else:
-        head = _head_mask(width, height, expressive)
+        head = _head_mask(width, height, expressive, styled)
         left = mask(((159, 0), (206, 0)), ((0, 157+tilt), (0, 89+tilt)))
         right = mask(((344, 0), (296, 0)), ((0, 157-tilt), (0, 89-tilt)))
     return mask(((0, 253 if sleeping else 265), (0, 321))), head, left, right
@@ -89,9 +90,18 @@ _CHEEKS = (((205, 143), (303, 130)), ((201, 143), (296, 135)),
            ((201, 141), (296, 132)))
 
 
-def _eyes(source, lights, expression):
+def _eyes(source, lights, expression, style, strength):
     """Reshape the original iris and lids together, feathering into the fur."""
-    sx, sy = {"quiet": (1., .72), "joy": (1.03, .84), "curious": (1.12, 1.14)}[expression]
+    sx, sy = {"quiet": (1., .72), "joy": (1.03, .84), "curious": (1.12, 1.14),
+              "": (1., 1.)}[expression]
+    if style == "pet":
+        sy -= .18*strength
+    elif style == "play_ball":
+        sx += .08*strength
+        sy += .12*strength
+    elif style == "shake":
+        sx -= .08*strength
+        sy += .04*strength
     w, h = source.width()/484, source.height()/380
     radius = 27
     patch = QImage(round(2*radius*w), round(2*radius*h), source.format())
@@ -117,12 +127,14 @@ def _eyes(source, lights, expression):
         p.end()
 
 
-def _expression(source, state, index, lift, stroke, expression):
+def _expression(source, state, index, lift, stroke, expression, style="", strength=0.):
     """Keep painted highlights and warmth attached to the moving face."""
     lights = _LIGHTS[state][index]
     warmth = .7 + .3*lift if state == "pet" else abs(stroke)
     if expression == "joy":
         warmth = max(warmth, 1.15 + .15*lift)
+    if strength:
+        warmth += {"pet": 1.05, "play_ball": .55, "shake": .25}[style]*strength
     if not lights and not warmth:
         return
     p = QPainter(source)
@@ -149,12 +161,13 @@ def _expression(source, state, index, lift, stroke, expression):
             p.fillRect(-23, -23, 46, 46, blush)
             p.restore()
     p.end()
-    if lights and expression and source.width() >= 20:
-        _eyes(source, lights, expression)
+    if lights and (expression or strength) and source.width() >= 20:
+        _eyes(source, lights, expression, style, strength)
 
 
 def paint_portrait(painter: QPainter, pm: QPixmap, state: str, index: int, t: float,
-                   stroke: float = 0., expression: str = "") -> bool:
+                   stroke: float = 0., expression: str = "",
+                   style: str = "", strength: float = 0.) -> bool:
     """Draw a pre-dressed silk frame relative to its bottom centre. Stroke is signed in unmirrored coordinates."""
     count = {"idle": 8, "pet": 7, "sleep": 1}.get(state, 0)
     if (not isinstance(index, int) or not 0 <= index < count
@@ -164,8 +177,14 @@ def paint_portrait(painter: QPainter, pm: QPixmap, state: str, index: int, t: fl
     sleeping = state == 'sleep'
     if sleeping or expression not in ("quiet", "joy", "curious"):
         expression = ""
+    if sleeping or style not in ("pet", "play_ball", "shake") or not isfinite(strength):
+        strength = 0.
+    strength = max(0., min(1., strength))
+    if expression == "quiet":
+        strength *= .4
     tilt = {4: 9, 5: 18}.get(index, 0)
-    body, head, left, right = _layers(pm.width(), pm.height(), sleeping, tilt, bool(expression))
+    body, head, left, right = _layers(pm.width(), pm.height(), sleeping, tilt,
+                                      bool(expression or strength), bool(strength))
     phase = tau*t/(4.6 if sleeping else 3.35)
     breath = .5 - .5*cos(phase)
     lift = .5 - .5*cos(phase-.32)
@@ -176,7 +195,7 @@ def paint_portrait(painter: QPainter, pm: QPixmap, state: str, index: int, t: fl
     source = pm.toImage().convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
     source.setDevicePixelRatio(1)
     if not sleeping:
-        _expression(source, state, index, lift, stroke, expression)
+        _expression(source, state, index, lift, stroke, expression, style, strength)
 
     def draw(x, y, dx, dy, angle, sx=1., sy=1., parent=None):
         layer = QImage(source.size(), source.format())
@@ -228,6 +247,39 @@ def paint_portrait(painter: QPainter, pm: QPixmap, state: str, index: int, t: fl
             shoulder -= 2*lean
             rise += .018
             ear_angle, ear_drop = 2., -5.
+        if strength:
+            # Keep the clock independent of the changing preference weight.
+            # A stroke always wins over a spontaneous sideways lean.
+            lean = strength * (1-abs(stroke)) * (1-tilt/36)
+            if style == "pet":
+                rub = sin(phase-.5)
+                dx += lean*(4 + 3*rub)
+                roll += lean*(4 + 2*rub)
+                dy += strength*(3 + rub)
+                shoulder += lean*(1.6 + .6*rub)
+                rise -= .013*strength
+                ear_angle -= 3*strength
+                ear_drop += 4*strength
+            elif style == "play_ball":
+                hop = (.5 + .5*sin(2*phase))**2
+                dy -= strength*(2 + 4*hop)
+                roll += lean*2*sin(2*phase-.6)
+                rise += strength*(.016 + .017*hop)
+                ear_angle += strength*(3 + 2*hop)*(1-ear_angle/8)
+                ear_drop -= 3*strength
+            else:  # Hold one shoulder forward, then nod.
+                nod = (.5 - .5*cos(.75*phase))**3
+                dx -= 3*lean
+                roll -= 3*lean
+                dy += strength*(5*nod - 1)
+                shoulder -= 2*lean
+                rise += strength*(.019 - .01*nod)
+                ear_angle -= strength*(2 + 2*nod)
+                ear_drop -= 2*strength
+            if state == "pet" and index == 3:
+                dy = max(-1.5 + 3*abs(stroke), dy)
+            else:
+                dy = max(-5., dy)
         chest = draw(249, 308, 0, 0, shoulder, 1+.035*breath, 1+rise)
         roots = ((178, 111+tilt), (316, 111-tilt))
 

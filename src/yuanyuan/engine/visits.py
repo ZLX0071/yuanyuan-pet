@@ -146,7 +146,9 @@ class Visits:
                 self.line = "终于等到你啦，点我抱抱！" if close else "欢迎回来！点我摸摸头吧。"
                 if self.checkin:
                     self.line = self.checkin() or self.line
-                self.pet.sm._start_gesture("wave", now)
+                sm = self.pet.sm
+                if not sm.manner.established or not sm._start_gesture("greet", now):
+                    sm._start_gesture("wave", now)
                 self.pet._touch_time = now
             else:
                 self.line = "想靠着你，点我蹭蹭吧。" if self.life.mood < 45 else "想你啦，点我摸摸头吧。"

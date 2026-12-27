@@ -2,12 +2,15 @@
 from datetime import date, timedelta
 import sqlite3
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, QElapsedTimer, pyqtSignal
+from PyQt6.QtGui import QPainter, QPixmap
 from PyQt6.QtWidgets import (QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel,
                              QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from ..life.journal import LABELS, WINDOW
 from .journal_art import icon
+from .motion import greeting
+from .portrait import paint_portrait
 
 TEMPER = {
     "pet": ("爱撒娇", "我会多来蹭蹭你，等你摸摸我的头。"),
@@ -95,12 +98,24 @@ def habit(journal):
     return name, f"近 14 天里，有 {days} 天{action}。{reaction}"
 
 
+SIGNATURES = {
+    "pet": ("温柔黏人", "摸摸", "歪着头，眯起眼睛蹭一蹭。"),
+    "play_ball": ("活泼好动", "玩球", "低下前爪，翘起尾巴邀你玩。"),
+    "shake": ("乖巧亲人", "握手", "把小爪子举久一点，等你来握。"),
+}
+
+
 class JournalDialog(QDialog):
     privacy_changed = pyqtSignal()
 
-    def __init__(self, life):
+    def __init__(self, life, machine=None):
         super().__init__()
         self.life = life
+        self.machine = machine
+        self.preview_clock = QElapsedTimer()
+        self.preview_timer = QTimer(self)
+        self.preview_timer.timeout.connect(self.render_greeting)
+        self.preview = None
         self.setWindowTitle("缘缘的陪伴日记")
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
         self.setStyleSheet(STYLE)
@@ -194,6 +209,7 @@ class JournalDialog(QDialog):
 
     def hideEvent(self, event):
         self.timer.stop()
+        self.preview_timer.stop()
         self.cancel_delete()
         self.message.hide()
         super().hideEvent(event)
@@ -206,12 +222,16 @@ class JournalDialog(QDialog):
 
     def explain(self, checked):
         if checked:
-            self.info.setText("近 14 天至少跨两天互动三次才会形成偏好。轻抚也算摸摸，每类每天最多计三次，最近的分量更大。偏好接近时暂不偏向哪一种。删除后会重新判断，不改变亲密度或已有备份。")
+            self.info.setText("近 14 天至少跨两天互动三次才会形成偏好。轻抚也算摸摸，每类每天最多计三次，最近的分量更大。招呼方式另看近 42 天，至少 4 天有同类互动，每天共一票。喜好接近时保留普通招呼。删除后会重新判断，不改变亲密度或已有备份。")
         else:
             self.info.setText("最近 90 天的次数仅存本机，随存档备份。默认不分享。可在聊天里预览并临时分享简短回忆。")
 
+    def current_snapshot(self):
+        return (self.life.journal, date.today(), self.machine.manner if self.machine else None,
+                self.machine.subtle_motion if self.machine else False)
+
     def check_new(self):
-        if self.snapshot != (self.life.journal, date.today()):
+        if self.snapshot != self.current_snapshot():
             self.refresh(keep=True)
 
     def select(self, title):
@@ -265,11 +285,85 @@ class JournalDialog(QDialog):
         self.refresh(keep=True)
         self.report("日记和习惯已清空。" if day is None else "这一天已删除，习惯已重新计算。")
 
+    def add_manner(self, cards):
+        card = QFrame()
+        card.setObjectName("card")
+        row = QHBoxLayout(card)
+        row.setContentsMargins(8, 10, 14, 10)
+        self.portrait = QLabel()
+        self.portrait.setFixedSize(108, 86)
+        self.portrait.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.portrait.setAccessibleName("缘缘的招呼预览")
+        row.addWidget(self.portrait)
+        content = QVBoxLayout()
+        row.addLayout(content, 1)
+        manner = self.machine.manner
+        title = "和你学会的招呼"
+        detail = "一起摸摸、玩球或握手。多相处几天，我会慢慢有自己的表情。"
+        if manner.style:
+            name, action, response = SIGNATURES[manner.style]
+            title = name + ("  ·  熟悉的招呼" if manner.established else "  ·  初露习惯")
+            detail = f"近 42 天里，有 {manner.days} 天一起{action}。" + (
+                response if manner.established else "我的小表情开始变了。")
+        content.addWidget(label(title, "story", True))
+        content.addWidget(label(detail, "muted", True))
+        self.preview = button("看看招呼", self.toggle_preview)
+        content.addWidget(self.preview, 0, Qt.AlignmentFlag.AlignLeft)
+        cards.addWidget(card)
+        self.render_greeting()
+
+    def toggle_preview(self):
+        if self.preview_timer.isActive():
+            self.preview_timer.stop()
+        else:
+            self.preview_clock.start()
+            self.preview_timer.start(40)
+        self.render_greeting()
+
+    def render_greeting(self):
+        # Read current dressed frames without touching the desktop state machine.
+        sm = self.machine
+        manner = sm.manner
+        state, index, elapsed = "idle", 0, 0
+        if self.preview_timer.isActive():
+            elapsed = self.preview_clock.elapsed()
+            ms = elapsed
+            for pose, i, duration in greeting(manner, sm.pixmaps):
+                if ms < duration:
+                    state, index = pose, i
+                    break
+                ms -= duration
+            else:
+                self.preview_timer.stop()
+        self.preview.setText("停止预览" if self.preview_timer.isActive() else "看看招呼")
+        pm = sm.pixmaps[state][index]
+        if state in ("idle", "pet") and sm.subtle_motion:
+            frame = QPixmap(pm.size())
+            frame.setDevicePixelRatio(pm.devicePixelRatio())
+            frame.fill(Qt.GlobalColor.transparent)
+            p = QPainter(frame)
+            size = pm.deviceIndependentSize()
+            p.translate(size.width()/2, size.height())
+            try:
+                if paint_portrait(p, pm, state, index, elapsed/1000,
+                                  expression="curious" if self.preview_timer.isActive() else "",
+                                  style=manner.style, strength=manner.strength):
+                    pm = frame
+            finally:
+                p.end()
+        ratio = self.devicePixelRatioF()
+        image = pm.scaled(round(108*ratio), round(86*ratio), Qt.AspectRatioMode.KeepAspectRatio,
+                          Qt.TransformationMode.SmoothTransformation)
+        image.setDevicePixelRatio(ratio)
+        self.portrait.setPixmap(image)
+
     def refresh(self, keep=False):
+        self.preview_timer.stop()
+        self.preview = None
         self.cancel_delete()
         journal = self.life.journal
         today = date.today()
-        self.snapshot = (journal, today)
+        self.snapshot = self.current_snapshot()
         name, description = habit(journal)
         self.name.setText(name)
         self.description.setText(description)
@@ -283,6 +377,10 @@ class JournalDialog(QDialog):
         self.cards = {}
         days, replies = journal.days, journal.replies
         self.clear.setEnabled(bool(days))
+        if (self.machine and not (self.machine.focus and self.machine.focus.on)
+                and self.filter == "全部" and journal.enabled
+                and self.machine.subtle_motion and "greet" in self.machine.gestures):
+            self.add_manner(cards)
         variants = {}
         for day in sorted(days, reverse=True):
             counts = {k: days[day][k] for k in CATEGORIES[self.filter] if k in days[day]}

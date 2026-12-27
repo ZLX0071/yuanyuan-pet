@@ -148,6 +148,53 @@ def exercise():
         assert life.refill("water") and not life.refill("water")
         assert Journal(save).days[day(0)] == {"focus_done": 1, "water_refill": 1}
         print("通过：托盘、只读回滚、暂停、轻抚、单日删除与清空")
+        from yuanyuan.engine.motion import greeting, CLIPS
+        dlg.filters["全部"].click()
+        dlg.resize(555, 684)
+        for kind, expected in (("pet", "pet"), ("play_ball", "excited"), ("shake", "shake")):
+            save.set(KEY, {"days": {day(i): {kind: 1} for i in range(12)}})
+            life.journal = Journal(save)
+            dlg.check_new()
+            QTest.qWait(45)
+            assert sm.manner.established and sm.manner.style == kind
+            preferred = {"pet": "nuzzle", "play_ball": "stretch", "shake": "wave"}[kind]
+            pool = sm._idle_choices()
+            assert pool.count(preferred) > 1 and set(pool) == set(sm._spontaneous)
+            steps = greeting(sm.manner, sm.pixmaps)
+            assert sum(ms for _, _, ms in steps) == 3600
+            assert steps[9][0] == expected
+            before_preview = life.journal.data
+            dlg.preview.click()
+            QTest.qWait(55)
+            assert dlg.preview_timer.isActive() and not dlg.portrait.pixmap().isNull()
+            dlg.preview.click()
+            assert not dlg.preview_timer.isActive() and life.journal.data == before_preview
+            grab(dlg, "style-" + kind)
+            sm.force("idle")
+            assert sm.play_gesture("greet")
+            midpoint = (sum(s[2] for s in steps[:9]) + steps[9][2]/2) / 1000
+            assert sm._gesture_frame(sm._frame_t0+midpoint).cacheKey() == sm.pixmaps[expected][steps[9][1]].cacheKey()
+            dlg.preview.click()
+            dlg.toggle.click()
+            assert not dlg.preview_timer.isActive() and dlg.preview is None
+            assert not sm.manner.style and greeting(sm.manner, sm.pixmaps) == CLIPS["greet"]
+            sm.note_interaction()
+            dlg.toggle.click()
+            assert sm.manner.style == kind
+            sm.subtle_motion = False
+            dlg.check_new()
+            assert not sm.manner.style and dlg.preview is None
+            assert sm._idle_choices() == sm._spontaneous
+            sm.subtle_motion = True
+            dlg.check_new()
+        dlg.resize(410, 500)
+        QTest.qWait(50)
+        grab(dlg, "style-small")
+        dlg.clear.click()
+        dlg.remove.click()
+        assert not sm.manner.style
+        dlg.reject()
+        print("通过：个性招呼、独立预览、关闭细微动作、暂停即时复位与清除")
         qt.aboutToQuit.emit()
         return 0
 

@@ -450,8 +450,10 @@ class PetWindow(QWidget):
                 if source.cacheKey() != pm.cacheKey():
                     continue
                 if pose in ("idle", "pet", "sleep"):
+                    manner = self.sm.manner
                     return paint_portrait(painter, pm, pose, i, t, stroke=self._lean(now)*face,
-                                          expression=self.sm.expression)
+                                          expression=self.sm.expression, style=manner.style,
+                                          strength=manner.strength)
                 if pose == "excited":
                     return i == 0 and paint_body(painter, pm, "bow", t*2.6)
                 if pose == "shake":
