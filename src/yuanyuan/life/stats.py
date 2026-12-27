@@ -11,6 +11,7 @@ import math
 import time
 
 from ..content.models import PetPack
+from .moments import BONDS, bond_at
 from .journal import Journal, KEY as JOURNAL_KEY
 
 DEFAULT_DECAY = {"hunger": 4.0, "hydration": 5.0, "mood": 3.0}  # 每小时
@@ -109,7 +110,9 @@ class Evolution:
         """Publish a new journal only after the matching interaction commits."""
         journal = self.journal
         if journal and journal.enabled and kind:
-            journal = journal.record(kind, responding=responding)
+            next_bond = bond_at(changes.get("stats", {}).get("intimacy", self.intimacy))
+            growth = next_bond if next_bond != bond_at(self.intimacy) else ""
+            journal = journal.record(kind, responding=responding, growth=growth)
             changes[JOURNAL_KEY] = journal.data
         if changes:
             self.save.set_many(changes)
@@ -186,7 +189,7 @@ class Evolution:
     # ---- 交互（效果来自宠物包 life.interactions；hunger 可为负=消耗）----
     @property
     def bond(self):
-        return "心有灵犀" if self.intimacy >= 80 else "亲密伙伴" if self.intimacy >= 40 else "慢慢熟悉"
+        return BONDS.get(bond_at(self.intimacy), "慢慢熟悉")
 
     @property
     def feeling(self):

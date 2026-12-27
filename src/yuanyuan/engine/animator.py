@@ -17,6 +17,20 @@ AUTO_TRIGGERS = {"random", "idle_time", "stat"}
 AUTO_DWELL_S = 3.0  # 全局最短停留：任何切换后 3s 内不做自动决策（防高频抖动，成熟桌宠惯例）
 
 
+# Only reuse the existing spontaneous slot. Slow down held poses, not blinks
+# or the frames entering/leaving a pose. Manual clips keep their original timing.
+_ROUTINES = {
+    "morning": (("stretch", "sniff", "peek"), 1.15),
+    "noon": (("nap", "savor"), 1.7),
+    "evening": (("savor", "nuzzle", "sniff"), 1.35),
+    "night": (("nap",), 2.5),
+}
+
+
+def _local_hour():
+    return time.localtime().tm_hour
+
+
 class StateMachine(QObject):
     state_changed = pyqtSignal(str, str)  # old, new
 
@@ -34,6 +48,9 @@ class StateMachine(QObject):
         self._locked = False  # 拖拽中：只允许 drag_end
         self.roaming = True
         self.idle_action = None
+        self.doze_after = next((float(b.trigger.params["s"]) for b in pack.behaviors
+                                if b.to_state == "dozy" and b.trigger.type == "idle_time"
+                                and isinstance(b.trigger.params.get("s"), (int, float))), 120.)
         self.quiet_company = None
         self._last_auto = 0.0
         self.focus = None     # FocusTimer（M4.5 专注陪伴）：非 None 且 on 时不做自动决策
@@ -42,7 +59,7 @@ class StateMachine(QObject):
         self.subtle_motion = pack.path.name == "yuanyuan-silk"
         self.journal_source = None
         self._idle_cycle = None
-        self._gesture = None
+        self._gesture = self._idle_clip = None
         self._next_gesture = self._frame_t0 + random.uniform(55, 95) if self._spontaneous else float("inf")
         self._decision_timer = QTimer(self)
         self._decision_timer.timeout.connect(self._tick)
@@ -73,12 +90,13 @@ class StateMachine(QObject):
 
     def can_play_gesture(self, key: str) -> bool:
         return (key in self.gestures and self.current == "idle" and not self._locked
-                and not self.gesturing and self._behavior_until is None
+                and (not self.gesturing or self._idle_clip is not None) and self._behavior_until is None
                 and not (self.focus is not None and self.focus.on))
 
     def _start_gesture(self, key: str, now: float) -> bool:
         if not self.can_play_gesture(key):
             return False
+        self._idle_clip = None
         self._gesture = key
         self._last_auto = self._frame_t0 = now
         self._next_gesture = now + random.uniform(55, 95)
@@ -87,9 +105,11 @@ class StateMachine(QObject):
     def _gesture_frame(self, now: float) -> QPixmap | None:
         if self._gesture is None:
             return None
-        if self.focus is None or not self.focus.on:
+        quiet = self._idle_clip is not None and self.quiet_company and self.quiet_company.active(now)
+        if not quiet and not (self.focus and self.focus.on):
             ms = (now - self._frame_t0) * 1000
             steps = (greeting(self.manner, self.pixmaps) if self._gesture == "greet"
+                     else self._idle_clip if self._idle_clip and self.subtle_motion
                      else CLIPS[self._gesture])
             for name, index, duration in steps:
                 if ms < duration:
@@ -97,7 +117,7 @@ class StateMachine(QObject):
                 ms -= duration
         if self.expression:
             self._last_auto = now
-        self._gesture = None
+        self._gesture = self._idle_clip = None
         self._frame_t0 = now
         return None
 
@@ -137,7 +157,7 @@ class StateMachine(QObject):
     def note_interaction(self) -> None:
         """用户产生了交互（点击/拖拽/菜单喂食），重置闲置计时"""
         self._last_interaction = time.monotonic()
-        self._gesture = None
+        self._gesture = self._idle_clip = None
 
     def on_event(self, event: str) -> None:
         self.note_interaction()
@@ -178,6 +198,45 @@ class StateMachine(QObject):
         extra = tuple(k for k in preferred if k in self._spontaneous)
         return self._spontaneous + extra * round(manner.strength*2)
 
+    def _daypart(self):
+        if not self.subtle_motion or self.pack.path.name != "yuanyuan-silk":
+            return None
+        hour = _local_hour()
+        if hour < 6 or hour >= 22:
+            return "night"
+        if hour < 9:
+            return "morning"
+        if 12 <= hour < 14:
+            return "noon"
+        if hour >= 20:
+            return "evening"
+        return None
+
+    @property
+    def resting_hours(self):
+        return self._daypart() in ("noon", "night")
+
+    def _start_idle(self, now):
+        choices = self._idle_choices()
+        routine = _ROUTINES.get(self._daypart())
+        if routine:
+            allowed, scale = routine
+            choices = tuple(key for key in choices if key in allowed)
+            if not choices:
+                # Incomplete packs skip this slot instead of substituting a lively clip.
+                self._next_gesture = now + random.uniform(55, 95)
+                return
+        key = random.choice(choices)
+        if not self._start_gesture(key, now):
+            return
+        self._idle_clip = CLIPS[key]
+        if routine:
+            self._idle_clip = tuple(
+                (name, i, round(ms*scale) if ms >= 270 and name != "idle"
+                 and (name != "settle" or i == 4) else ms)
+                for name, i, ms in self._idle_clip
+            )
+
     def _tick(self) -> None:
         now = time.monotonic()
         if self.gesturing and self._gesture_frame(now) is not None:
@@ -211,6 +270,8 @@ class StateMachine(QObject):
                     continue
                 if now >= nxt:
                     b._next_fire = now + random.uniform(*map(float, every))
+                    if b.to_state in ("walk", "excited") and self.resting_hours:
+                        continue
                     if self._can_fire(b):
                         self.fire(b)
                         return
@@ -225,8 +286,8 @@ class StateMachine(QObject):
                     self.fire(b)
                     return
         if (self._spontaneous and self.current == "idle" and now >= self._next_gesture
-                and now - self._last_interaction >= 25):
-            self._start_gesture(random.choice(self._idle_choices()), now)
+                and 25 <= now - self._last_interaction < self.doze_after - 5):
+            self._start_idle(now)
 
     def _can_fire(self, b: Behavior) -> bool:
         if self._locked:
@@ -266,7 +327,7 @@ class StateMachine(QObject):
             self._behavior_until = time.monotonic() + random.uniform(*b.duration)
 
     def _transition(self, new: str) -> None:
-        self._gesture = None
+        self._gesture = self._idle_clip = None
         if new == self.current:
             return
         old, self.current = self.current, new

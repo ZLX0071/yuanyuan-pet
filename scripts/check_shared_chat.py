@@ -92,6 +92,11 @@ def exercise():
         assert "5次" in view() and "球" in view() and chat.edit.text() == "草稿"
         chat.edit.clear()
         grab("local")
+        assert life.journal.pin(older, True)
+        send("我们的纪念册")
+        assert "追着跑的小球" in view() and "年" in view() and "月" in view()
+        assert shared_hint(life.journal) == hint
+        grab("keepsake")
         assert not calls and not save.get("chat_history")
         assert not visits.chatting
         chat.reactions_btn.click()

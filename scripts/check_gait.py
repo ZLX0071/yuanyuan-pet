@@ -162,6 +162,57 @@ if silk:
     # Verify continuous bends against the actual decorated, high-DPI atlas.
     # Every contact strip must remain identical to the selected drawing.
     garments = Outfit("bow", "bell", "berry", "sailor", "lake")
+    # A leftward glance must not mirror the knot, collar or chest emblem.
+    def outfit_frames(name):
+        return [decorate(QPixmap(str(path)), name, i, garments)
+                for i, path in enumerate(pack.states[name].frame_paths)]
+
+    dressed_moves = {name: outfit_frames(name) for name in ("look", "rise", "walk", "run")}
+    with patch.dict(sm.pixmaps, dressed_moves):
+        rig = Gait(sm)
+        centre = dressed_moves["look"][0].toImage()
+        for amount in (-1., -.6, -.24, .24, .6, 1.):
+            rig.look = amount
+            gaze, face = rig.sample(1, -1)
+            view = gaze.toImage()
+            assert face == 1 and view != centre
+            assert view.copy(0, 0, 484, 90) == centre.copy(0, 0, 484, 90)
+            assert view.copy(0, 196, 484, 184) == centre.copy(0, 196, 484, 184)
+
+        # Sampling a fetch at rest must select the grounded run pose without
+        # advancing the physical stride or flashing the walking drawing.
+        for running in (False, True):
+            rig.switch("idle", "walk", 0, 1)
+            start, _ = rig.sample(.30, 1)
+            pictures = []
+            for tick in range(10):
+                pm, clip, offset, launch = rig.departure(start, .30+tick/60, False, running)
+                if tick < 9:
+                    assert clip == ("run" if running else "walk")
+                    assert pm.cacheKey() == dressed_moves[clip][2].cacheKey()
+                    assert rig.contact_phase == 0 and launch is not None
+                else:
+                    assert launch is None
+                    continue
+                img = QImage(pm.size(), QImage.Format.Format_ARGB32_Premultiplied)
+                img.fill(0)
+                p = QPainter(img)
+                p.translate(242+offset, 380)
+                try:
+                    assert paint_body(p, pm, clip, 0., offset, launch)
+                finally:
+                    p.end()
+                pictures.append(img)
+            # Compare pixel data only. The platform pixmap may carry an
+            # extra colour profile that is not part of the painted image.
+            standing = dressed_moves["rise"][-1].toImage().convertToFormat(pictures[0].format())
+            assert (pictures[0].constBits().asstring(pictures[0].sizeInBytes())
+                    == standing.constBits().asstring(standing.sizeInBytes()))
+            assert all(a != b for a, b in zip(pictures, pictures[1:]))
+            assert all(img.copy(0, 323, 484, 57) == pictures[-1].copy(0, 323, 484, 57)
+                       for img in pictures[3:])
+    print("✓ 双向转头保留发饰和衣物，走跑起步逐帧交接、脚掌接地与距离隔离")
+
     for clip in ("rise", "settle", "pivot"):
         dressed = []
         for i, path in enumerate(pack.states[clip].frame_paths):

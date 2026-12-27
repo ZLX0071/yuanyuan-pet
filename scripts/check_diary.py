@@ -58,6 +58,15 @@ def exercise():
         dlg = next(w for w in qt.topLevelWidgets() if isinstance(w, JournalDialog))
         assert dlg.isVisible() and not dlg.cards and not dlg.clear.isEnabled()
         grab(dlg, "empty")
+        save.set(KEY, {"enabled": False, "pins": {day(120): "close"}})
+        life.journal = Journal(save)
+        dlg.filters["纪念册"].click()
+        assert dlg.clear.isEnabled() and list(dlg.cards) == [day(120)]
+        dlg.pin_buttons[day(120)].click()
+        assert "无法恢复" in dlg.question.text()
+        dlg.remove.click()
+        assert not Journal(save).pins and not dlg.cards and not dlg.clear.isEnabled()
+        dlg.filters["全部"].click()
         seed = {day(0): {"shake": 2, "feed": 1}, day(1): {"play_ball": 2, "drink": 1},
                 day(2): {"shake": 3, "focus_done": 1}, day(3): {"pet": 2},
                 day(4): {"water_refill": 1}, day(5): {"focus_done": 2}}
@@ -68,6 +77,25 @@ def exercise():
         assert list(dlg.cards) == list(seed) and life.journal.preference == "shake"
         assert dlg.scroll.verticalScrollBar().maximum() > 0
         grab(dlg, "diary")
+        with patch.object(save, "set", side_effect=OSError("disk")):
+            dlg.pin_buttons[day(2)].click()
+            assert not life.journal.pins and "未保存" in dlg.message.text()
+        dlg.pin_buttons[day(1)].click()
+        assert Journal(save).pins == {day(1): "fetch"}
+        dlg.filters["纪念册"].click()
+        QTest.qWait(60)
+        assert next(iter(dlg.cards)) == day(1) and "珍藏 1/" in dlg.name.text()
+        grab(dlg, "album")
+        dlg.pin_buttons[day(1)].click()
+        dlg.cancel.click()
+        assert Journal(save).pins
+        dlg.pin_buttons[day(1)].click()
+        dlg.remove.click()
+        assert not Journal(save).pins and day(1) in life.journal.days
+        dlg.toggle.click()
+        assert not dlg.pin_buttons and not life.journal.enabled
+        dlg.toggle.click()
+        print("通过：纪念册珍藏、取消、移除、暂停和写入失败")
         dlg.filters["照料"].click()
         assert list(dlg.cards) == [day(0), day(1), day(4)]
         dlg.filters["专注"].click()

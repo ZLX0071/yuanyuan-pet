@@ -5,6 +5,7 @@ from copy import copy
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+from .moments import BONDS, LIMIT, read_pins, scene_for
 from .aftercare import KEY as CARE_KEY
 
 KEY = "companion_journal.v1"
@@ -78,6 +79,7 @@ class Journal:
         days = _mapping(raw.get("days"))
         replies = _mapping(raw.get("replies"))
         today = _today()
+        self._pins = read_pins(_mapping(raw.get("pins")), today)
         # 只查询这 90 个有效键，过滤未来日期、非标准日期和任意输入。
         for age in range(RETENTION):
             day = (today - timedelta(days=age)).isoformat()
@@ -92,13 +94,43 @@ class Journal:
             if type(n) is int and 0 < n <= total:
                 self._replies[day] = n
 
+        growth = _mapping(raw.get("growth"))
+        self._growth = {day: growth[day] for day in self._days
+                        if isinstance(growth.get(day), str) and growth[day] in BONDS}
+
     def _snapshot(self, today):
         # 统一使用同一天，避免午夜跨日时回应次数与当天互动分离。
         start = (today - timedelta(days=RETENTION-1)).isoformat()
         end = today.isoformat()
         days = {day: counts.copy() for day, counts in self._days.items() if start <= day <= end}
         replies = {day: count for day, count in self._replies.items() if day in days}
-        return {"enabled": self.enabled, "days": days, "replies": replies}
+        data = {"enabled": self.enabled, "days": days, "replies": replies}
+        growth = {d: k for d, k in self._growth.items() if d in days}
+        if growth:
+            data["growth"] = growth
+        if self._pins:
+            data["pins"] = self._pins.copy()
+        return data
+
+    @property
+    def pins(self):
+        return self._pins.copy()
+
+    def pin(self, day, keep):
+        data = self.data
+        pins = data.setdefault("pins", {})
+        if type(day) is not str or type(keep) is not bool or (day in pins) == keep:
+            return False
+        if keep:
+            if not self.enabled or day not in data["days"] or len(pins) >= LIMIT:
+                return False
+            pins[day] = (data.get("growth", {}).get(day)
+                         or scene_for(data["days"][day], day in data["replies"]))
+        else:
+            del pins[day]
+            if not pins:
+                del data["pins"]
+        return self._commit(data)
 
     @property
     def data(self):
@@ -112,7 +144,7 @@ class Journal:
     def replies(self):
         return self.data["replies"]
 
-    def record(self, kind, *, responding=False):
+    def record(self, kind, *, responding=False, growth=""):
         """生成草稿。调用方将其 data 和养成数值同时提交，成功后再替换实例。"""
         today = _today()
         data = self._snapshot(today)
@@ -122,6 +154,9 @@ class Journal:
         if not self.enabled or type(kind) is not str or kind not in LABELS:
             return draft
         day = today.isoformat()
+        draft._growth = data.get("growth", {})
+        if growth in BONDS:
+            draft._growth[day] = growth
         counts = draft._days.setdefault(day, {})
         if counts.get(kind, 0) < MAX_COUNT:
             counts[kind] = counts.get(kind, 0) + 1
@@ -138,6 +173,8 @@ class Journal:
             self._save.set(KEY, data)
         self._manner_cache = None
         self.enabled = data["enabled"]
+        self._growth = data.get("growth", {})
+        self._pins = data.get("pins", {})
         self._days, self._replies = data["days"], data["replies"]
         return True
 
@@ -150,9 +187,14 @@ class Journal:
         if isinstance(day, date):
             day = day.isoformat()
         data = self.data
-        if type(day) is not str or day not in data["days"]:
+        if type(day) is not str or (day not in data["days"] and day not in self._pins):
             return False
-        del data["days"][day]
+        data["days"].pop(day, None)
+        for key in ("pins", "growth"):
+            if key in data:
+                data[key].pop(day, None)
+                if not data[key]:
+                    del data[key]
         data["replies"].pop(day, None)
         return self._commit(data, forget_day=day)
 

@@ -187,6 +187,46 @@ def check(path, clock):
     assert db.get(KEY) == safe.data
     clock.return_value = TODAY + timedelta(days=90)
     assert not safe.days and safe.clear() and not db.get(KEY)["days"]
+    from yuanyuan.life.moments import album, LIMIT
+    from yuanyuan.life.recall import shared_hint, local_reply
+    clock.return_value = TODAY
+    pack.life_interactions["pet"]["intimacy"] = 1
+    for score, name in ((39, "close"), (79, "soul")):
+        load({})
+        life = Evolution(pack, db)
+        life.intimacy = score
+        life.do("pet")
+        assert album(Journal(db))[day(0)][0] == name
+        q = f"我们是哪天成为{life.bond}的？"
+        assert "2028 年 3 月 1 日" in local_reply(life.journal, q)
+        assert life.journal.pin(day(0), True) and life.journal.pins[day(0)] == name
+        life.do("pet")
+        assert Journal(db).data["growth"] == {day(0): name}
+        assert life.journal.forget(day(0)) and "growth" not in db.get(KEY)
+        life.do("pet")
+        assert "growth" not in db.get(KEY)
+        assert "没有" in local_reply(life.journal, q)
+    db.set(KEY, {"days": {day(i): {"shake": 1, "play_ball": 2} for i in range(30)},
+                 "pins": {day(-1): "pet", day(2): "secret", "invalid": [], "2028-02-30": "shake"}})
+    j = Journal(db)
+    assert not j.pins and album(j)[day(0)] == ("team", "日记里的第 30 天")
+    hint = shared_hint(j)
+    assert all(j.pin(day(i), True) for i in range(LIMIT))
+    assert not j.pin(day(LIMIT), True) and shared_hint(j) == hint
+    assert j.record("stroke").pins == j.pins and not j.pin([], True)
+    assert j.forget(day(0)) and day(0) not in Journal(db).pins
+    assert "爪子" in local_reply(j, "我们有什么值得纪念的小事？")
+    assert local_reply(j, "我想买一本纪念册") is None
+    db.close()
+    clock.return_value = TODAY + timedelta(days=91)
+    db = Save(path)
+    j = Journal(db)
+    assert not j.days and len(album(j)) == LIMIT-1 and not shared_hint(j)
+    assert "2028 年 2 月 29 日" in local_reply(j, "我们的纪念册")
+    assert j.set_enabled(False) and "暂停" in local_reply(j, "翻翻纪念册")
+    assert j.pin(day(1), False) and day(1) not in Journal(db).pins
+    assert j.clear() and "pins" not in db.get(KEY)
+    print("通过：纪念册闰日、30 天成长、上限、隐私、过期、重启、移除和清空")
     db.close()
 
 

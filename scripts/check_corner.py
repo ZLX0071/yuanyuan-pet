@@ -38,7 +38,7 @@ def main(tmp):
         for name, st in pack.states.items()}
     now = 1000.
     full = busy = False
-    with patch("time.monotonic", lambda: now):
+    with patch("time.monotonic", lambda: now), patch("yuanyuan.engine.animator._local_hour", return_value=10):
         sm = StateMachine(pack, frames, lambda: {"hunger": 70, "mood": 60})
         sm.focus = FocusTimer()
         pet = PetWindow(pack, sm, focus=sm.focus)
@@ -144,6 +144,10 @@ def main(tmp):
         corner.commit(Layout(autoplay=False))
         assert not corner.idle(now-80, 80)
         corner.commit(Layout())
+        for hour in (12, 13, 22, 0, 5):
+            with patch("yuanyuan.engine.animator._local_hour", return_value=hour):
+                assert not corner.idle(now-75, 75) and not corner.trip
+        print("通过：午休和夜间不自动玩球，白天恢复原有时段")
         sm._last_interaction = now-75
         sm._last_auto = now-4
         since = sm._last_interaction

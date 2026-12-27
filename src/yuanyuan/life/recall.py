@@ -6,6 +6,7 @@ import re
 
 from . import journal as diary
 from .journal import Journal
+from .moments import remember
 
 # 只在本机使用计数。轻抚和摸头在偏好中合并，回顾当天时保持原动作。
 _ACTIONS = {
@@ -76,6 +77,11 @@ def local_reply(journal: Journal | None, text: str) -> str | None:
     question = re.sub(r"^(?:缘缘|元元)?(?:你?还?记得|你还?记不记得|帮我回忆一下|说说)?", "", question)
     question = question.rstrip("吗呀啊呢啦嘛吧")
     question = question.removesuffix("来着")
+    if re.fullmatch(r"(?:翻翻|看看|打开)?(?:我们|咱们|我俩)?的?(?:纪念册|共同回忆|珍藏的小事|有什么值得纪念的(?:小事|事|事情))", question):
+        return remember(journal)
+    milestone = re.fullmatch(r"(?:我们|咱们|我俩)是?(?:什么时候|哪天|哪一天)(?:成为|成了|变成|达到|变得)?了?(亲密伙伴|心有灵犀)的?", question)
+    if milestone:
+        return remember(journal, milestone[1])
     if _HABIT_Q.fullmatch(question):
         if not journal.enabled:
             return "陪伴日记的记忆暂停啦，恢复后我才能按我们的习惯回答。"

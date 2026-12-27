@@ -4,6 +4,7 @@ import math
 from typing import NamedTuple
 
 from .inbetweens import half_step
+from .portrait import glance_pose
 from .stance import DROWSY, articulate, key_at, shift_weight
 
 
@@ -156,6 +157,25 @@ class Gait:
             self.look = target
         return abs(target-self.look) > .015
 
+    def departure(self, pm, now, carrying, running):
+        """Pick a launch drawing without advancing the travel odometer."""
+        clip, offset = self.clip, self.offset_x
+        elapsed = now-self.route_time
+        if not 0 <= elapsed < .14:
+            return pm, clip, offset, None
+        prefix = "carry_" if carrying else ""
+        rise = self.sm.pixmaps.get(prefix+"rise", ())
+        if len(rise) != 5:
+            return pm, clip, offset, None
+        # During a fetch, choose the planted run pose before rounding
+        # the first whole pixel. A walking frame here would flash twice.
+        if clip == "walk" and running:
+            run = self.sm.pixmaps.get(prefix+"run", ())
+            if len(run) == 12:
+                clip, pm = "run", run[2]
+                offset = _CONTACTS[clip][0][1]
+        return pm, clip, offset, (rise[-1], elapsed/.14)
+
     def sample(self, now, direction, carrying=False):
         self.offset_x = 0.
 
@@ -211,6 +231,8 @@ class Gait:
             return poses("idle")[0], 1
         if abs(self.look) > .04:
             frames = self.sm.pixmaps["look"]
+            if self.silk and self.sm.subtle_motion and len(frames) == 4:
+                return glance_pose(frames, self.look), 1
             return frames[round(abs(self.look)*(len(frames)-1))], 1 if self.look>0 else -1
         if self.sm.current == "walk":
             frames = poses(self.clip or "walk")

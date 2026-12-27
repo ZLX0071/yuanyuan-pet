@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import (QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel,
                              QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from ..life.journal import LABELS, WINDOW
+from ..life.moments import album, LIMIT, SCENES, scene_for
 from .journal_art import icon
 from .motion import greeting
 from .portrait import paint_portrait
@@ -156,7 +157,7 @@ class JournalDialog(QDialog):
         filters.setSpacing(5)
         self.filters = {}
         group = QButtonGroup(self)
-        for title in CATEGORIES:
+        for title in (*CATEGORIES, "纪念册"):
             tab = button(title, lambda _, key=title: self.select(key))
             tab.setCheckable(True)
             group.addButton(tab)
@@ -185,7 +186,7 @@ class JournalDialog(QDialog):
         self.message = label("", "day", True)
         self.message.hide()
         box.addWidget(self.message)
-        self.info = label("最近 90 天的次数仅存本机，随存档备份。默认不分享。可在聊天里预览并临时分享简短回忆。", "muted", True)
+        self.info = label("日记保留 90 天。珍藏会长期保留日期和小事类型，仅在本机，随存档备份。", "muted", True)
         box.addWidget(self.info)
         bottom = QHBoxLayout()
         self.clear = button("清空日记", lambda: self.ask(None), "link")
@@ -224,7 +225,7 @@ class JournalDialog(QDialog):
         if checked:
             self.info.setText("近 14 天至少跨两天互动三次才会形成偏好。轻抚也算摸摸，每类每天最多计三次，最近的分量更大。近 42 天至少 4 天有同类互动，每天共一票。稳定后影响表情和语气，近期偏好不明显时也影响来访。每天首次熟悉互动能多恢复一点低落的心情。删除后会重新判断，不改变亲密度或已有备份。")
         else:
-            self.info.setText("最近 90 天的次数仅存本机，随存档备份。默认不分享。可在聊天里预览并临时分享简短回忆。")
+            self.info.setText("日记保留 90 天。珍藏会长期保留日期和小事类型，仅在本机，随存档备份。")
 
     def current_snapshot(self):
         return (self.life.journal, date.today(), self.machine.manner if self.machine else None,
@@ -257,11 +258,31 @@ class JournalDialog(QDialog):
             self.report("记忆已暂停，待办的心情回访也已取消。")
         self.refresh(keep=True)
 
-    def ask(self, day):
+    def save_moment(self, day):
+        journal = self.life.journal
+        if day in journal.pins:
+            self.ask(day, unpin=True)
+            return
+        try:
+            if not journal.pin(day, True):
+                self.report("珍藏已满，请先移除一件。" if len(journal.pins) >= LIMIT else "这篇日记已变化，请重新打开。")
+                return
+        except (OSError, sqlite3.Error):
+            self.report("珍藏未保存，请检查存档后重试。")
+            return
+        self.refresh(keep=True)
+        self.report("已收入纪念册，长期保留日期和小事类型。")
+
+    def ask(self, day, unpin=False):
+        self.unpin = unpin
         self.confirm_snapshot = self.life.journal.data
         self.pending = day
-        what = "全部日记、习惯和心情回访" if day is None else day + " 的整篇日记和当天约好的心情回访"
+        what = "全部日记、珍藏、习惯和心情回访" if day is None else day + " 的整篇日记、珍藏和当天约好的心情回访"
         self.question.setText("删除" + what + "？此操作无法撤销。")
+        if unpin:
+            suffix = "日记仍在，精选小事可能继续显示。" if day in self.life.journal.days else "原日记已过期，移除后无法恢复。"
+            self.question.setText(f"移除 {day} 的珍藏？{suffix}")
+        self.remove.setText("移除" if unpin else "删除")
         self.message.hide()
         self.confirm.show()
         self.cancel.setFocus()
@@ -280,13 +301,19 @@ class JournalDialog(QDialog):
             return
         day = self.pending
         try:
-            journal.clear() if day is None else journal.forget(day)
+            if self.unpin:
+                journal.pin(day, False)
+            elif day is None:
+                journal.clear()
+            else:
+                journal.forget(day)
         except (OSError, sqlite3.Error):
             self.report("删除未保存，日记已保留，请检查存档后重试。")
             return
         self.privacy_changed.emit()
         self.refresh(keep=True)
-        self.report("日记和习惯已清空。" if day is None else "这一天已删除，习惯已重新计算。")
+        self.report("已移除珍藏。" if self.unpin else
+                    "日记、珍藏和习惯已清空。" if day is None else "这一天已删除，习惯已重新计算。")
 
     def add_manner(self, cards):
         card = QFrame()
@@ -378,20 +405,35 @@ class JournalDialog(QDialog):
         cards.setContentsMargins(0, 0, 3, 0)
         cards.setSpacing(9)
         self.cards = {}
-        days, replies = journal.days, journal.replies
-        self.clear.setEnabled(bool(days))
+        data = journal.data
+        days, replies = data['days'], data['replies']
+        self.pin_buttons = {}
+        pins = journal.pins
+        self.clear.setEnabled(bool(days or pins))
+        book = self.filter == "纪念册"
+        moments = album(journal) if book else {}
+        if book:
+            self.name.setText(f"有你的 {len(days)} 天  ·  珍藏 {len(pins)}/{LIMIT}" if journal.enabled else "记忆已暂停")
+            self.description.setText("近 90 天里，每种小事选最早的一天，也记下相伴的里程碑。问我「我们的纪念册」就能回味。" if journal.enabled else "可以翻看和移除珍藏，恢复记忆后再一起回味。")
+            self.avatar.setPixmap(icon("book", 60))
         if (self.machine and not (self.machine.focus and self.machine.focus.on)
                 and self.filter == "全部" and journal.enabled
                 and self.machine.subtle_motion and "greet" in self.machine.gestures):
             self.add_manner(cards)
         variants = {}
-        for day in sorted(days, reverse=True):
-            counts = {k: days[day][k] for k in CATEGORIES[self.filter] if k in days[day]}
-            if not counts:
-                continue
+        order = (sorted(pins, reverse=True) + sorted(moments.keys() - pins.keys(), reverse=True)
+                 if book else sorted(days, reverse=True))
+        for day in order:
             stamp = date.fromisoformat(day)
-            major = max(counts, key=counts.get)
-            kind = "focus" if major == "focus_done" else "pet" if major == "stroke" else major
+            if book:
+                scene, milestone = moments[day]
+                kind, title, story = SCENES[scene]
+            else:
+                counts = {k: days[day][k] for k in CATEGORIES[self.filter] if k in days[day]}
+                if not counts:
+                    continue
+                major = max(counts, key=counts.get)
+                kind = "focus" if major == "focus_done" else "pet" if major == "stroke" else major
             card = QFrame()
             card.setObjectName("card")
             row = QHBoxLayout(card)
@@ -403,24 +445,40 @@ class JournalDialog(QDialog):
             heading = QHBoxLayout()
             weekday = "一二三四五六日"[stamp.weekday()]
             tag = "今天" if stamp == today else "昨天" if (today-stamp).days == 1 else "周"+weekday
-            heading.addWidget(label(f"{tag}   {stamp.month} 月 {stamp.day} 日", "day"))
+            heading.addWidget(label(day if book else f"{tag}   {stamp.month} 月 {stamp.day} 日", "day"))
             heading.addStretch()
-            forget = button("删除", lambda _, d=day: self.ask(d), "link")
-            forget.setAccessibleName("删除整篇日记 "+day)
-            heading.addWidget(forget)
+            if (book or self.filter == "全部") and (journal.enabled or day in pins):
+                pin = button("★ 已珍藏" if day in pins else "珍藏", lambda _, d=day: self.save_moment(d))
+                moment = (pins.get(day) or data.get("growth", {}).get(day)
+                          or scene_for(days[day], day in replies))
+                caption = SCENES[moment][1]
+                pin.setToolTip(f"移除珍藏「{caption}」" if day in pins else f"长期珍藏「{caption}」，只存日期和类型")
+                pin.setAccessibleName(pin.toolTip()+" "+day)
+                heading.addWidget(pin)
+                self.pin_buttons[day] = pin
+            if book:
+                self.cards[day] = card
+            else:
+                forget = button("删除", lambda _, d=day: self.ask(d), "link")
+                forget.setAccessibleName("删除整篇日记 "+day)
+                heading.addWidget(forget)
+                self.cards[day] = forget
             body.addLayout(heading)
-            variant = variants.get(major, stamp.toordinal() % 2)
-            story = STORIES[major][variant]
-            variants[major] = 1 - variant
-            body.addWidget(label(story, "story", True))
-            summary = [f"{LABELS[k]} {n} 次" for k, n in counts.items()]
-            if replies.get(day) and self.filter in ("全部", "互动"):
-                summary.append(f"其中回应邀请 {replies[day]} 次")
-            body.addWidget(label("  ·  ".join(summary), "muted", True))
+            if book:
+                body.addWidget(label(title + ("  ·  " + milestone if milestone else ""), "story", True))
+                body.addWidget(label(story, wrap=True))
+            else:
+                variant = variants.get(major, stamp.toordinal() % 2)
+                story = STORIES[major][variant]
+                variants[major] = 1 - variant
+                body.addWidget(label(story, "story", True))
+                summary = [f"{LABELS[k]} {n} 次" for k, n in counts.items()]
+                if replies.get(day) and self.filter in ("全部", "互动"):
+                    summary.append(f"其中回应邀请 {replies[day]} 次")
+                body.addWidget(label("  ·  ".join(summary), "muted", True))
             row.addLayout(body, 1)
             cards.addWidget(card)
-            self.cards[day] = forget
-        self.count.setText(f"{len(self.cards)} 天")
+        self.count.setText(f"{len(self.cards)} 件" if book else f"{len(self.cards)} 天")
         if not self.cards:
             cards.addStretch()
             empty = label("还没有这类记录" if days else "和缘缘的第一篇日记", "story")

@@ -299,3 +299,64 @@ def paint_portrait(painter: QPainter, pm: QPixmap, state: str, index: int, t: fl
     size = pm.deviceIndependentSize()
     painter.drawImage(QPointF(-size.width()/2, -size.height()), frame)
     return True
+
+
+def glance_pose(frames, amount):
+    """Turn the muzzle inside a forward-facing collar and a fixed crown.
+
+    The source atlas contains rightward views. Reflect only the face area
+    about the resting nose, never the bow, clothing, paws or ear outlines.
+    """
+    t = min(1., abs(amount))
+    index = round(t*3)
+    if not index:
+        return frames[0]
+    base = frames[0].toImage().convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    base.setDevicePixelRatio(1)
+    w, h = base.width(), base.height()
+    face = frames[index].toImage()
+    face.setDevicePixelRatio(1)
+    posed = QImage(w, h, base.format())
+    posed.fill(0)
+    p = QPainter(posed)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    p.scale(w/484, h/380)
+    side = 1 if amount > 0 else -1
+    p.translate(254, 141)
+    p.scale(side, 1)
+    # Align the nose between the three discrete eye directions.
+    x = 17*(t*3-index)
+    p.drawImage(QRectF(-254+x, -141, 484, 380), face)
+    p.end()
+    left, right = (180, 336) if side == 1 else (162, 307)
+    _blend(base, posed, _mask(w, h, ((0, 102), (0, 92)), ((0, 177), (0, 195)),
+                              ((left+21, 0), (left, 0)), ((right-14, 0), (right+17, 0))))
+    # Outer ears follow the turn with less travel than the eyes. The lower
+    # tips compress slightly where the curls meet the shoulder.
+    for direction, x in ((-1, 174), (1, 317)):
+        ear = QImage(w, h, base.format())
+        ear.fill(0)
+        p = QPainter(ear)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.scale(w/484, h/380)
+        p.translate(x, 106)
+        p.rotate(-3.8*amount)
+        p.scale(1, 1-.037*amount*direction)
+        p.drawImage(QRectF(-x, -106, 484, 380), base)
+        p.end()
+        # Shade the outer folds on the receding ear, and rake a narrow
+        # highlight over the nearer curls without adding opaque pixels.
+        light = QPainter(ear)
+        light.scale(w/484, h/380)
+        light.setCompositionMode(_MODE.CompositionMode_SourceAtop)
+        color = QColor(255, 238, 201) if direction != side else QColor(105, 62, 28)
+        glow = QRadialGradient(x+16*direction, 153, 39)
+        glow.setColorAt(0, QColor(color.red(), color.green(), color.blue(), round(29*t)))
+        color.setAlpha(0)
+        glow.setColorAt(1, color)
+        light.fillRect(0, 0, 484, 215, glow)
+        light.end()
+        _blend(base, ear, _mask(w, h, ((x-14*direction, 0), (x-37*direction, 0)),
+                                 ((0, 128), (0, 99)), ((0, 176), (0, 191))))
+    base.setDevicePixelRatio(frames[0].devicePixelRatio())
+    return QPixmap.fromImage(base)

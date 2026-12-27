@@ -4,6 +4,7 @@ from math import sin, cos, tau
 from PyQt6.QtCore import QPointF, QRectF
 from PyQt6.QtGui import QColor, QImage, QPainter, QRadialGradient
 
+from .departure import launch
 from .portrait import _blend, _mask
 
 
@@ -23,7 +24,7 @@ def chase_progress(elapsed):
     return (u-ramp/2)/(1-ramp)
 
 
-def paint_body(painter, pm, pose, phase, contact_offset=0.):
+def paint_body(painter, pm, pose, phase, contact_offset=0., departure=None):
     """Composite the dressed sprite above the contact line, before mirroring."""
     if pose not in ("walk", "run", "shake", "play", "bow") or pm.isNull():
         return False
@@ -110,6 +111,9 @@ def paint_body(painter, pm, pose, phase, contact_offset=0.):
             p.drawImage(feet, frame, feet)
             p.end()
             frame = spine
+        if departure is not None:
+            standing, progress = departure
+            frame = launch(frame, standing, contact_offset, progress, running)
     elif pose == "bow":
         joint(138, 174, 10*sin(a), 0, ((108, 0), (170, 0)), ((0, 122), (0, 184)))
     elif pose == "shake":

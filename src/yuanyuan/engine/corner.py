@@ -90,9 +90,7 @@ class LivingCorner(QWidget):
         self.arrival = 0.
         self.chasing = False
         self.trip = None
-        self.doze_after = next((float(b.trigger.params["s"]) for b in pet.pack.behaviors
-                                if b.to_state == "dozy" and b.trigger.type == "idle_time"
-                                and isinstance(b.trigger.params.get("s"), (int, float))), 120.)
+        self.doze_after = pet.sm.doze_after
         pet.corner = self
         pet.sm.idle_action = self.idle
         pet.sm.state_changed.connect(self.changed)
@@ -200,7 +198,7 @@ class LivingCorner(QWidget):
             pet.return_home("dozy")
             return True
         if (70 <= elapsed < min(99, self.doze_after-15) and self.played_since != since and self.settings.toy
-                and self.settings.autoplay and pet.sm.stats_getter
+                and self.settings.autoplay and not pet.sm.resting_hours and pet.sm.stats_getter
                 and (not self.life or not self.life.need())
                 and pet.sm.stats_getter().get("hunger", 0) >= 30):
             self.played_since = since

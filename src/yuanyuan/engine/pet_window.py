@@ -460,8 +460,12 @@ class PetWindow(QWidget):
     def _paint_motion(self, painter, pm, t, now, face):
         current = self.sm.current
         if current == "walk":
-            return paint_body(painter, pm, self.gait.clip, self.gait.contact_phase,
-                              self.gait.offset_x)
+            visits = self.corner.visits if self.corner else None
+            pm, clip, offset, departure = self.gait.departure(
+                pm, now, bool(visits and visits.carrying),
+                self.ball.isVisible() or self._home_x is not None)
+            painter.translate((offset-self.gait.offset_x)*self.width()/self.gait.WIDTH, 0)
+            return paint_body(painter, pm, clip, self.gait.contact_phase, offset, departure)
         # Match the actual frame, including a gesture played while nominally idle.
         # Leave carry, glance and unrelated clips on their own rig.
         poses = ("idle", "pet", "shake", "excited") if self.sm.gesturing else (current,)
