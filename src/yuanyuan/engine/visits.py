@@ -20,13 +20,22 @@ class Visits:
         self.expires = 0.
         self.last = None
         self.streak = 0
+        self.chat = None
         home.visits = self
 
     @property
     def carrying(self):
         return self.home.trip == "bring" or self.offer == "bring"
 
+    @property
+    def chatting(self):
+        return bool(self.chat and self.chat.active)
+
     def allowed(self):
+        if self.chatting:
+            # A submitted message itself establishes presence without global input access.
+            return (time.monotonic() < self.chat.until
+                    and not self.chat.block_reason(self.chat.active))
         return self.here and self.home.allowed() and self.pet.sm.roaming and not self.quiet()
 
     def observe(self, idle, now):
@@ -35,6 +44,10 @@ class Visits:
         if returned:
             # Don't replace a muted greeting with an unrelated invitation.
             self.next_invite = max(self.next_invite, now + 20*60)
+        if self.chatting:
+            if not self.allowed() or self.presence.away:
+                self.cancel()
+            return
         if not self.allowed():
             self.cancel()
         elif (returned and self.home.settings.welcome and now >= self.next_welcome
@@ -72,7 +85,10 @@ class Visits:
 
     def arrive(self, purpose):
         pet = self.pet
-        if not self.allowed() or self.home.busy() or (purpose != "welcome" and self.life.need()):
+        if (not self.allowed() or (not self.chatting and self.home.busy())
+                or (purpose != "welcome" and self.life.need())):
+            if self.chatting:
+                self.chat.finish()
             pet.sm.force("idle")
             return
         if purpose == PICKUP:
@@ -81,12 +97,14 @@ class Visits:
         pet.sm.force("idle")
         self.offer = purpose
         self.expires = time.monotonic()+11
-        if purpose != "welcome":
+        if not self.chatting and purpose != "welcome":
             self.streak = self.streak + 1 if self.last == purpose else 1
             self.last = purpose
 
     def stop(self):
-        if self.line:
+        if self.chatting:
+            self.chat.finish()
+        elif self.line:
             self.dismiss(self.line)
         self.offer = None
         self.line = ""
@@ -99,8 +117,10 @@ class Visits:
 
     def tick(self):
         if not self.offer and self.home.trip not in ROUTES:
+            if self.chatting:
+                self.chat.finish()
             return
-        if not self.allowed() or (not self.line and self.home.busy()):
+        if not self.allowed() or (not self.chatting and not self.line and self.home.busy()):
             self.cancel()
             return
         if not self.offer:
@@ -123,7 +143,10 @@ class Visits:
                 self.line = "想靠着你，点我蹭蹭吧。" if self.life.mood < 45 else "想你啦，点我摸摸头吧。"
                 self.pet.sm._start_gesture("nuzzle", now)
                 self.pet._touch_time = now
-            self.say(self.line)
+            if self.chatting:
+                self.chat.arrived()
+            else:
+                self.say(self.line)
 
     def accept(self):
         if not self.offer:
@@ -132,6 +155,8 @@ class Visits:
             self.cancel()
             return True
         kind = self.offer
+        chat = self.chat if self.chatting else None
         self.stop()
-        self.respond(kind)
+        if self.respond(kind) and chat:
+            chat.accepted(kind)
         return True

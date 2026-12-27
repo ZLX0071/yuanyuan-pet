@@ -25,6 +25,8 @@ from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from yuanyuan.ai import memory as pet_memory
 from yuanyuan.ai.shared_chat import SharedChat, destination
+from yuanyuan.engine.chat_reactions import ChatReactions
+from yuanyuan.life.chat_cues import cue, offline_line, replay, yesterday_ball_topic
 from yuanyuan.life.recall import local_reply, shared_hint
 from yuanyuan.ai.notes import (NOTE_VIEW_RE, local_note_reply, add_note, due_notes,
                                extract_note, pending_notes)
@@ -476,12 +478,14 @@ def _run(argv, app, log_file):
 
     ai_lock = threading.Lock()
     shared = None
+    reactions = None
     preview = None
     private_results = queue.Queue()
 
     def end_sharing():
         nonlocal shared
         if shared is not None:
+            reactions.stop()
             shared.cancel()
             chat_window.edit.clear()
             shared = None
@@ -515,6 +519,7 @@ def _run(argv, app, log_file):
             return
         provider, _, enabled, hint = preview
         if enabled and hint and destination(provider) and chat_window.share_btn.isVisible():
+            reactions.stop()
             shared = SharedChat(provider, hint)
             threading.Thread(target=shared_worker, args=(shared,), daemon=True).start()
             chat_window.view.clear()
@@ -530,16 +535,19 @@ def _run(argv, app, log_file):
 
     def shared_worker(session):
         # One consumer per authorization keeps rapid follow-ups in send order.
-        while (text := session.pending.get()) is not None and session.valid():
+        while (item := session.pending.get()) is not None and session.valid():
+            text, follow_up = item
+            success = False
             with ai_lock:
                 try:
                     reply = session.reply(text)
+                    success = True
                 except AIError as exc:
                     reply = f"（{exc}。仍可在本地问我昨天玩了什么。）"
                 except (sqlite3.Error, OSError):
                     reply = "（存档暂时不可用，请稍后重试。）"
                 if reply and session.valid():
-                    private_results.put((session, reply))
+                    private_results.put((session, reply, follow_up, success))
 
     def build_system() -> str:
         persona = (pack.personality or {}).get("prompt", "你是一只可爱的桌宠小狗。")
@@ -578,6 +586,9 @@ def _run(argv, app, log_file):
         sm.note_interaction()
         if chat_window.isVisible():  # P1-2：窗口开着走窗口
             chat_window.append("user", text)
+        kind = follow_up = None
+        if from_window and reactions:
+            reactions.clear_pending()
         if text.strip().startswith("记一下"):
             msg = local_note_reply(save, text)
         elif NOTE_VIEW_RE.search(text):
@@ -590,6 +601,21 @@ def _run(argv, app, log_file):
                 msg = "你的记事：\n" + "\n".join(lines)
         elif from_window and supports_outfit:
             msg = local_reply(evolution.journal, text)
+            if msg is None and yesterday_ball_topic(text):
+                msg = local_reply(evolution.journal, "昨天玩球了吗？")
+            kind = cue(text, evolution.journal)
+            if kind == "stop":
+                reactions.stop()
+                msg = offline_line(kind)
+            elif kind:
+                reactions.start(kind)
+            elif shared and reactions.enabled and replay(text):
+                # Only the user's request and the already authorized local memory
+                # choose an action. Model output is always display-only.
+                remembered = cue("昨天我们一起玩了什么？", evolution.journal)
+                follow_up = reactions.anticipate(remembered)
+            if kind and not ai_holder["provider"] and msg is None:
+                msg = offline_line(kind)
         else:
             msg = None
         if msg is not None:
@@ -599,7 +625,7 @@ def _run(argv, app, log_file):
                 bubble.show_text(msg, 20)
             return
         if from_window and shared:
-            shared.pending.put(text)
+            shared.pending.put((text, follow_up))
             return
         if ai_holder["provider"] is None:
             command = text.strip(" ！!。～~")
@@ -691,18 +717,18 @@ def _run(argv, app, log_file):
             on_interact("pet")
         last_pat = now
 
-    def on_interact(iid: str, *, responding=False) -> None:
+    def on_interact(iid: str, *, responding=False) -> bool:
         bubble.hide()
         sm.note_interaction()  # 菜单交互重置闲置/睡觉计时
         try:
             result = evolution.do(iid, responding=responding)
         except (sqlite3.Error, OSError):
             bubble.show_text("互动没能保存，请检查存档。", 4)
-            return
+            return False
         if result and result[0] == "__cooldown__":
             bubble.place_above(window.frameGeometry())
             bubble.show_text("（刚刚才做过啦，休息一下嘛）", 5)
-            return
+            return False
         fetching = (iid == "play_ball" and result and result[0] == "play" and
                     not focus.on and window.play_fetch())
         if result and result[0] and not fetching:
@@ -732,6 +758,7 @@ def _run(argv, app, log_file):
             apply_stage_scale()  # 体型跟着长大（N4）
         print(f"[养成] {iid}: {evolution.summary()}", flush=True)
         refresh_tooltip()
+        return bool(result)
 
     actions: dict = {key: (lambda k=key: on_interact(k)) for _, key in INTERACTION_MENU}
 
@@ -763,6 +790,8 @@ def _run(argv, app, log_file):
             chat_window.activateWindow()
             chat_window.edit.setFocus()
             return
+        if reactions:
+            reactions.show()
         refresh_recall()
         chat_window.set_online(ai_holder["provider"] is not None)
         chat_window.load_history(save.get("chat_history", []) or [])
@@ -938,11 +967,14 @@ def _run(argv, app, log_file):
                        dismiss_request=dismiss_request)
         actions.update(journal=open_journal, stroke=remember_stroke)
         actions.update(drink=drink, wardrobe=open_wardrobe, gesture=gesture, corner=open_corner)
-        LivingCorner(window, save, lambda: fullscreen["on"], lambda: (
-            panel.isVisible() or bubble.isVisible() or chat_window.isVisible()
-            or (wardrobe is not None and wardrobe.isVisible())
-            or (diary is not None and diary.isVisible())
-            or (corner_dialog is not None and corner_dialog.isVisible())), life=evolution)
+        def other_busy():
+            return (panel.isVisible() or bubble.isVisible()
+                    or (wardrobe is not None and wardrobe.isVisible())
+                    or (diary is not None and diary.isVisible())
+                    or (corner_dialog is not None and corner_dialog.isVisible()))
+
+        LivingCorner(window, save, lambda: fullscreen["on"],
+                     lambda: chat_window.isVisible() or other_busy(), life=evolution)
     panel = CompanionPanel(window, evolution, actions, focus)
     if supports_outfit:
         panel.dress(outfit)
@@ -1337,6 +1369,7 @@ def _run(argv, app, log_file):
         visits = Visits(window.corner, quiet_for_visits, lambda message: bubble.show_text(message, 11),
                         dismiss_visit, lambda kind: on_interact(
                             {"bring": "play_ball", "paw": "shake"}.get(kind, "pet"), responding=True))
+        reactions = ChatReactions(visits, chat_window, other_busy)
     next_presence = 0.
     retry_after = 0.
 
@@ -1358,15 +1391,17 @@ def _run(argv, app, log_file):
             except queue.Empty:
                 pass
         if chat_window.isVisible() and supports_outfit:
+            reactions.check_pending()
             state = (evolution.journal, datetime.date.today())
             if getattr(sense_tick, "last_journal", None) != state:
                 sense_tick.last_journal = state
                 refresh_recall()
         try:
             while True:
-                session, answer = private_results.get_nowait()
+                session, answer, follow_up, success = private_results.get_nowait()
                 if session is shared and session.valid() and chat_window.isVisible():
                     chat_window.append("pet", answer)
+                    reactions.resolve(follow_up, success)
         except queue.Empty:
             pass
         try:

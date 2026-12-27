@@ -214,6 +214,8 @@ class LivingCorner(QWidget):
 
     def target(self, geo, purpose):
         width = self.pet.width()
+        if purpose in VISITS and self.visits and self.visits.chatting:
+            return self.visits.chat.target(geo), geo.bottom()+1
         if purpose == "request" or purpose in VISITS:
             # Approach the front of the desktop without tracking the user's cursor.
             return self.pet._bounded_x(geo.center().x()-width//2, geo), geo.bottom()+1

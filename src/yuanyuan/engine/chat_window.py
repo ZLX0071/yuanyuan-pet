@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from html import escape
-from PyQt6.QtGui import QTextCursor
+from PyQt6.QtGui import QIcon, QTextCursor
 from PyQt6.QtWidgets import (QFrame, QLabel, QSizePolicy, QHBoxLayout, QLineEdit, QPushButton, QTextEdit,
                              QVBoxLayout, QWidget)
 
@@ -27,6 +27,12 @@ RECALL_STYLE = """
 #sheet #recall QTextEdit {border:0; padding:5px; font-size:13px; color:#2c5046;}
 #sheet #recall QTextEdit#notice {padding:0; background:transparent; color:#3b574e; font-size:12px;}
 #sheet #quick QPushButton {padding:7px 9px;}
+#sheet #reactions QLabel {color:#705340; font-size:12px;}
+#sheet #reactions QPushButton {padding:4px 8px; border-radius:11px; font-size:12px; font-weight:600;}
+#sheet #reactions QPushButton[on="true"] {background:#fae7cc; color:#77451e; border-color:transparent;}
+#sheet #reactions QPushButton#halt {background:#f9e4db; color:#8d3b24; border-color:transparent;}
+#sheet #reactions QPushButton:hover {background:#f2d3b0;}
+#sheet #reactions QPushButton:focus {border:1px solid #99572e;}
 """
 
 
@@ -52,13 +58,15 @@ class _Notice(QTextEdit):
 class ChatWindow(QWidget):
     send_requested = pyqtSignal(str)
     share_requested = pyqtSignal(bool)
+    reactions_requested = pyqtSignal(bool)
+    stop_requested = pyqtSignal()
     closed = pyqtSignal()
 
     def __init__(self, pet_name: str = "缘缘"):
         super().__init__()
         self.pet_name = pet_name
         self.setWindowTitle(f"和{pet_name}聊天")
-        self.resize(388, min(552, self.screen().availableGeometry().height() - 60))
+        self.resize(388, min(584, self.screen().availableGeometry().height() - 60))
         self.setObjectName("sheet")
         self.setStyleSheet(STYLE + RECALL_STYLE)
         self.setWindowFlags(Qt.WindowType.Window
@@ -76,8 +84,7 @@ class ChatWindow(QWidget):
         row.addWidget(self.edit, 1)
         row.addWidget(btn)
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 18, 16, 16)
-        root.setSpacing(12)
+        self._compact_spacing(False)
         head = QHBoxLayout()
         title = QLabel(pet_name)
         title.setTextFormat(Qt.TextFormat.PlainText)
@@ -89,6 +96,8 @@ class ChatWindow(QWidget):
         root.addLayout(head)
         self._build_recall()
         root.addWidget(self.recall)
+        self._build_reactions()
+        root.addWidget(self.reactions)
         self.quick = QWidget()
         self.quick.setObjectName("quick")
         shortcuts = QHBoxLayout(self.quick)
@@ -104,6 +113,44 @@ class ChatWindow(QWidget):
 
         self.edit.returnPressed.connect(self._send)
         btn.clicked.connect(self._send)
+
+    def _build_reactions(self):
+        self.reactions = QWidget()
+        self.reactions.setObjectName("reactions")
+        self.reactions.hide()
+        row = QHBoxLayout(self.reactions)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        self.reactions_btn = QPushButton()
+        self.reactions_btn.setIcon(QIcon(icon("shake", 16)))
+        self.reactions_btn.setProperty("on", False)
+        self.reactions_btn.clicked.connect(
+            lambda: self.reactions_requested.emit(not self.reactions_btn.property("on")))
+        self.reaction_status = QLabel()
+        self.reaction_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.reaction_status.setWordWrap(True)
+        self.stop_btn = QPushButton("停止")
+        self.stop_btn.setObjectName("halt")
+        self.stop_btn.setAccessibleName("停止当前聊天动作")
+        self.stop_btn.clicked.connect(lambda: self.stop_requested.emit())
+        self.stop_btn.hide()
+        for button in (self.reactions_btn, self.stop_btn):
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reactions_btn.setToolTip("只在本机根据你发出的话判断动作，AI 回复不能控制缘缘。")
+        row.addWidget(self.reactions_btn)
+        row.addWidget(self.reaction_status, 1)
+        row.addWidget(self.stop_btn)
+
+    def set_reactions(self, enabled: bool, status: str = "", active: bool = False) -> None:
+        # The caller owns the setting, so failed saves never flip the displayed state.
+        if self.reactions.isHidden() or self.reactions_btn.property("on") != enabled:
+            self.reactions_btn.setProperty("on", enabled)
+            self.reactions_btn.setText("聊天动作 · 开" if enabled else "聊天动作 · 关")
+            self.reactions_btn.setAccessibleName("关闭聊天动作" if enabled else "开启聊天动作")
+            self.reactions_btn.style().polish(self.reactions_btn)
+            self.reactions.show()
+        self.reaction_status.setText(status or ("根据你的话在本机互动" if enabled else "不跟随聊天做动作"))
+        self.stop_btn.setVisible(active)
 
     def set_online(self, enabled: bool) -> None:
         self._online = enabled
@@ -146,7 +193,7 @@ class ChatWindow(QWidget):
 
         self.details = QWidget()
         self.details.hide()
-        self.details_btn.toggled.connect(self.details.setVisible)
+        self.details_btn.toggled.connect(self._show_details)
         self.details_btn.toggled.connect(self._refresh_recall)
         detail = QVBoxLayout(self.details)
         detail.setContentsMargins(3, 0, 3, 3)
@@ -164,6 +211,19 @@ class ChatWindow(QWidget):
         self.share_btn.clicked.connect(lambda: self.share_requested.emit(not self._sharing))
         detail.addWidget(self.share_btn)
         box.addWidget(self.details)
+
+    def _show_details(self, expanded: bool) -> None:
+        if not expanded:
+            self.details.hide()
+        self._compact_spacing(expanded)
+        if expanded:
+            self.details.show()
+
+    def _compact_spacing(self, expanded: bool) -> None:
+        # Leave the message area usable when the consent panel is open on short screens.
+        margins = (12, 9, 12, 9) if expanded else (16, 18, 16, 16)
+        self.layout().setContentsMargins(*margins)
+        self.layout().setSpacing(6 if expanded else 12)
 
     def set_destination(self, text: str) -> None:
         if text != self._destination:

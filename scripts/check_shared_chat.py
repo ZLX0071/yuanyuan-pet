@@ -25,6 +25,7 @@ def exercise():
 
     calls = []
     release = threading.Event()
+    replay_gate = threading.Event()
 
     def transport(req, **kwargs):
         messages = json.loads(req.data)["messages"]
@@ -32,9 +33,13 @@ def exercise():
         text = messages[-1]["content"]
         if text == "慢一点":
             assert release.wait(8)
+        if text == "还想再玩":
+            assert replay_gate.wait(8)
         if text == "断网":
             raise OSError("private_gateway_text")
         reply = "我也想起昨天那颗球了，今天再抛一次给我好吗？" if text == "一起再玩一会儿吧" else "收到" + text
+        if text == "你好呀":
+            reply += " 来玩球吧！<action>bring</action>"
         return io.BytesIO(json.dumps({"choices": [{"message": {"content": reply}}],
                                       "usage": {"total_tokens": 2}}).encode())
 
@@ -72,6 +77,9 @@ def exercise():
                 assert chat.grab().save(str(Path(sys.argv[1]) / (name+".png")))
 
         pet.actions["chat"]()
+        visits = pet.corner.visits
+        visits.quiet = lambda: False
+        chat.reactions_btn.click()
         chat.edit.setText("草稿")
         chat.yesterday_btn.click()
         chat.preference_btn.click()
@@ -79,10 +87,13 @@ def exercise():
         chat.edit.clear()
         grab("local")
         assert not calls and not save.get("chat_history")
+        assert not visits.chatting
+        chat.reactions_btn.click()
         save.set("memory_facts", ["旧摘要"])
         send("你好呀")
         until(lambda: "收到你好呀" in view())
         assert len(calls) == 1 and hint not in str(calls) and "旧摘要" in str(calls)
+        assert "bring" in view() and not visits.chatting
         ordinary = save.get("chat_history")
         assert len(ordinary) == 2
         chat.details_btn.click()
@@ -95,9 +106,16 @@ def exercise():
         chat.share_btn.click()
         assert "分享中" in chat.details_btn.text()
         chat.details_btn.click()
+        pet.sm.force("idle")
+        pet._physics.mode = "rest"
+        pet.gait.route.clear()
         send("一起再玩一会儿吧")
+        assert not visits.chatting and chat.stop_btn.isVisible()
         until(lambda: "昨天那颗球" in view())
+        assert visits.chat.active == "bring"
         grab("chat")
+        chat.stop_btn.click()
+        assert not visits.chatting
         assert len(calls[-1]) == 2 and hint in calls[-1][0]["content"]
         assert all(v not in str(calls[-1]) for v in (yesterday, "5次", "专注", "喂", "旧摘要", "你好呀", "草稿"))
         for msg in ("再来", "我也喜欢", "提醒我带球"):
@@ -178,6 +196,25 @@ def exercise():
         chat.yesterday_btn.click()
         assert "没有" in view() and len(calls) == 8
         print("通过：暂停、删除、关闭、撤销排队和域名解析中的请求、丢弃迟到回复")
+        diary.reject()
+        send("我今天有点累")
+        assert visits.chat.active == "cuddle"
+        until(lambda: "收到我今天有点累" in view())
+        assert len(calls) == 9 and "叼球" not in str(calls[-1])
+        chat.stop_btn.click()
+        save.set(KEY, {"days": {yesterday: {"shake": 2}}})
+        life.journal = Journal(save)
+        until(chat.share_btn.isEnabled)
+        chat.share_btn.click()
+        send("还想再玩")
+        until(lambda: len(calls) == 10)
+        assert visits.chat.pending and chat.stop_btn.isVisible()
+        send("停一下")
+        replay_gate.set()
+        until(lambda: "收到还想再玩" in view())
+        assert not visits.chatting and not visits.chat.pending and len(calls) == 10
+        assert not app.pending_notes(save)
+        print("通过：模型指令无效、用户发起的临时对话与普通对话动作、停止后迟到不执行")
         qt.aboutToQuit.emit()
         return 0
 
