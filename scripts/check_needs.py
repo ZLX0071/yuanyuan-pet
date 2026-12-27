@@ -1,4 +1,5 @@
 """生活角补给、旧档兼容与事务回滚。只读仓库宠物包，使用临时数据库。"""
+import math
 import os
 import sqlite3
 import sys
@@ -12,6 +13,37 @@ sys.path.insert(0, str(ROOT / "src"))
 from yuanyuan.content.pack_loader import load_pack
 from yuanyuan.life.save import Save
 from yuanyuan.life.stats import Evolution
+
+
+def check_decay(path):
+    pack = load_pack(ROOT / "pets/yuanyuan-silk")
+    db = Save(path)
+
+    def resume(hours, hunger=80, rates=None):
+        # 旧档缺水分和碗库存，直接从保存时间补算。
+        db.set_many({"stats": {"hunger": hunger, "mood": 80, "intimacy": 50},
+                     "last_seen": 1800000000 - hours * 3600})
+        life = Evolution(pack if rates is None else replace(pack, life_decay=rates), db)
+        assert db.get("stats") == life.as_dict() and life.intimacy == 50
+        return life
+
+    assert resume(13.75).mood == 38.75
+    after = resume(13.75 + 1 / 60)
+    assert math.isclose(after.mood, 38.75 - 5 / 60), after.mood
+    whole = resume(16)
+    assert whole.mood == 27.5 and whole.hydration == 0
+    split = resume(13)
+    for hours in (0.5, 1, 1.5):
+        split.tick(hours)
+    assert split.as_dict() == whole.as_dict()
+    assert resume(1, 25).mood == 75
+    for hunger, expected in ((26, 80), (25, 80), (24, 76)):
+        assert resume(2, hunger, {"hunger": 0, "mood": 0}).mood == expected
+    # 20 小时后饱食归零，之后仍额外扣分。降低基础衰减以免心情触底。
+    capped = resume(100, rates={"mood": 1})
+    assert capped.hunger == 0 and capped.mood == 35.5
+    assert resume(24, rates={"mood": 1}).as_dict() == capped.as_dict()
+    db.close()
 
 
 def check(path):
@@ -86,5 +118,6 @@ def check(path):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, YUANYUAN_PROFILE=tmp), \
             patch("time.time", return_value=1800000000):
+        check_decay(Path(tmp) / "decay.db")
         check(Path(tmp) / "pet.db")
-    print("✓ 水分与饱食、自动补给、手动首喂、旧档重启、异常回滚")
+    print("✓ 离线心情与分段衰减、水分与饱食、自动补给、手动首喂、旧档重启、异常回滚")

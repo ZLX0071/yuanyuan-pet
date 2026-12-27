@@ -71,10 +71,18 @@ class Evolution:
         def rate(key: str) -> float:
             return _number(rates.get(key), DEFAULT_DECAY[key], math.inf)
 
+        hunger_rate = rate("hunger")
+        # 只对饱食低于 25 的时间额外扣分，饱食归零后仍计时。
+        hungry_hours = 0.0
+        if self.hunger < 25:
+            hungry_hours = hours
+        elif hunger_rate > 0:
+            hungry_hours = max(0.0, hours - (self.hunger - 25) / hunger_rate)
+
         self.hydration = max(0.0, self.hydration - rate("hydration") * hours)
-        self.hunger = max(0.0, self.hunger - rate("hunger") * hours)
-        mood_rate = rate("mood") + (2.0 if self.hunger < 25 else 0.0)
-        self.mood = max(0.0, min(100.0, self.mood - mood_rate * hours))
+        self.hunger = max(0.0, self.hunger - hunger_rate * hours)
+        mood_loss = rate("mood") * hours + 2.0 * hungry_hours
+        self.mood = max(0.0, min(100.0, self.mood - mood_loss))
 
     def tick(self, hours: float) -> None:
         if hours > 0 and math.isfinite(hours):

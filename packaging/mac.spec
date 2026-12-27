@@ -10,6 +10,6 @@ exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='YuanyuanPet',
 coll = COLLECT(exe, a.binaries, a.datas, name='YuanyuanPet')
 app = BUNDLE(coll, name='缘缘桌宠.app', icon=str(base/'build/yuanyuan.icns'),
              bundle_identifier='io.github.zlx0071.yuanyuan-pet',
-             info_plist={'LSUIElement': True, 'CFBundleShortVersionString':'1.4.0',
-                         'CFBundleVersion':'140', 'NSHighResolutionCapable': True,
+             info_plist={'LSUIElement': True, 'CFBundleShortVersionString':'2.0.0',
+                         'CFBundleVersion':'200', 'NSHighResolutionCapable': True,
                          'CFBundleDevelopmentRegion':'zh_CN'})

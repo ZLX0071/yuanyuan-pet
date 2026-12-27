@@ -58,3 +58,21 @@ def available_gestures(pack, pixmaps):
         return ()
     return tuple(key for key, steps in CLIPS.items()
                  if all(index < len(pixmaps.get(name, ())) for name, index, _ in steps))
+
+
+def idle_timing(timeline, cycle):
+    """Vary neutral holds without cutting a blink or stretching the loop."""
+    if cycle <= 0:
+        return timeline
+    pauses = [i for i, (frame, duration) in enumerate(timeline) if frame == 0 and duration >= 1200]
+    if len(pauses) < 2:
+        return timeline
+    # A deterministic seed per loop keeps repaints and carried-toy poses in sync.
+    from random import Random
+    rng = Random(cycle)
+    result = list(timeline)
+    for left, right in zip(pauses, pauses[1:]):
+        delta = rng.randint(-320, 320)
+        result[left] = (0, result[left][1] + delta)
+        result[right] = (0, result[right][1] - delta)
+    return result

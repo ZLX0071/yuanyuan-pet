@@ -74,6 +74,8 @@ def check():
     assert pet.gait.enabled and pet.pack.scale == .28
     assert abs(pet.width()-115)<=1 and abs(pet.height()-90)<=1
     panel.present()
+    panel.more.click()
+    assert panel.size_label.isVisible()
     for preset,width in [(.23,95),(.36,148),(.28,115)]:
         QTest.mouseClick(panel.size_buttons[preset],Qt.MouseButton.LeftButton)
         assert life.save.get("scale_studio")==preset and abs(pet.width()-width)<=1
@@ -86,8 +88,12 @@ def check():
     assert not panel.isVisible()
 
     def click(key):
-        pet.contextMenuEvent(None)
+        # Let a previous hide/activation finish before opening the next menu.
         QTest.qWait(40)
+        pet.contextMenuEvent(None)
+        if key in ("roam", "toggle_silent"):
+            panel.more.click()
+        assert panel.buttons[key].isVisible(), (key, panel.isVisible(), panel.pages.currentIndex())
         QTest.mouseClick(panel.buttons[key], Qt.MouseButton.LeftButton)
         QTest.qWait(45)
 

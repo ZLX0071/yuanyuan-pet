@@ -75,7 +75,8 @@ FROZEN = getattr(sys, "frozen", False)
 SOURCE_ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parents[2]
 PROJ_ROOT = profile_root(SOURCE_ROOT, sys.platform, FROZEN, os.environ)
 
-APP_VERSION = "1.4.0"
+APP_VERSION = "2.0.0"
+PREVIEW = "2.0 预览版"
 SILK_PACK = RIG
 PACK_LABELS = {
     SILK_PACK: "缘缘 · 奶油卷毛",
@@ -149,6 +150,11 @@ def _make_tray(app: QApplication, actions: dict, reminders: ReminderScheduler,
         gestures = menu.addMenu("日常动作")
         for key, label in GESTURES.items():
             gestures.addAction(label).triggered.connect(lambda _, k=key: actions["gesture"](k))
+        gestures.addSeparator()
+        subtle = gestures.addAction("细微动作 · 呼吸与自然停顿")
+        subtle.setCheckable(True)
+        subtle.setChecked(actions["subtle_enabled"]())
+        subtle.triggered.connect(actions["set_subtle"])
     menu.addAction("把缘缘叫到当前屏幕").triggered.connect(lambda: actions["recall"]())
     if sys.platform == "win32":
         def activate(reason):
@@ -1121,6 +1127,18 @@ def _run(argv, app, log_file):
     if supports_outfit:
         actions.update(request=lambda kind: bubble.show_text(REQUESTS[kind], 9),
                        dismiss_request=dismiss_request)
+        sm.subtle_motion = save.get("subtle_motion.v1", True) is not False
+
+        def set_subtle(enabled):
+            sm.subtle_motion = enabled
+            window.update()
+            try:
+                save.set("subtle_motion.v1", enabled)
+            except (OSError, sqlite3.Error):
+                if not silent["on"] and not fullscreen["on"] and not focus.on:
+                    bubble.show_text("细微动作设置仅本次有效，请检查存档。", 4)
+
+        actions.update(subtle_enabled=lambda: sm.subtle_motion, set_subtle=set_subtle)
         actions.update(journal=open_journal, stroke=remember_stroke)
         actions.update(drink=drink, wardrobe=open_wardrobe, workshop=open_workshop, gesture=gesture, corner=open_corner)
         def other_busy():
@@ -1369,13 +1387,13 @@ def _run(argv, app, log_file):
         def version(value):
             match = re.match(r"^(\d+)\.(\d+)\.(\d+)$", value)
             return tuple(map(int, match.groups())) if match else ()
-        if version(latest) > version(APP_VERSION):
-            msg = f"缘缘有新版本 {tag}（当前 v{APP_VERSION}），去 GitHub 下载～"
+        if version(latest) >= version(APP_VERSION):
+            msg = f"缘缘有新版本 {tag}（当前 {PREVIEW}），去 GitHub 下载～"
             tray_holder["tray"].showMessage("发现新版本", msg,
                                             QSystemTrayIcon.MessageIcon.Information, 8000)
             print(f"[更新] {msg}", flush=True)
         elif force:
-            tray_holder["tray"].showMessage("检查更新", f"已经是最新版 v{APP_VERSION} 啦",
+            tray_holder["tray"].showMessage("检查更新", f"当前为{PREVIEW}，暂无更新的正式版",
                                             QSystemTrayIcon.MessageIcon.Information, 4000)
 
     recent = deque(maxlen=10)
@@ -1488,7 +1506,7 @@ def _run(argv, app, log_file):
             tip += "\n静默中"
         if ai_holder["provider"]:
             tip += f"\nAI：{ai_holder['provider'].model}"
-        tray.setToolTip(tip)
+        tray.setToolTip(tip + " · " + PREVIEW)
 
     refresh_tooltip()
     print(f"[缘缘] 「{pack.name}」v{APP_VERSION} 已上桌：拖拽 / 双击互动 / 右键面板", flush=True)

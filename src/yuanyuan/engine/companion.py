@@ -5,7 +5,7 @@ import math
 import time
 from PyQt6.QtCore import QEasingCurve, QEvent, QPointF, QRectF, Qt, QTimer, QVariantAnimation
 from PyQt6.QtGui import QColor, QFont, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPixmap
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QStackedLayout, QVBoxLayout, QWidget
 
 from .outfit import decorate
 from .supply_button import SupplyButton
@@ -77,7 +77,7 @@ class CareButton(QPushButton):
         self.motion.valueChanged.connect(self._lift)
         self.pressed.connect(lambda: self._animate(-2., 65))
         self.released.connect(lambda: self._animate(3. if self.underMouse() else 0.))
-        self.setFixedSize(62, 82)
+        self.setMinimumWidth(48)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
 
@@ -122,8 +122,9 @@ class CareButton(QPushButton):
         p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
         p.setPen(Qt.PenStyle.NoPen)
         active = self.isEnabled() and (self.underMouse() or self.hasFocus())
-        p.setBrush(QColor("#f0ede8" if self.remaining else self.color).darker(108 if active else 100))
+        p.setBrush(QColor("#f6f0e8" if self.remaining else self.color if active else "transparent"))
         p.drawRoundedRect(self.rect(), 13, 13)
+        p.translate((self.width()-62)/2, 0)
         if self.remaining:
             p.setOpacity(.55)
             draw_sprite(p, self.pm, 4, 4, 54, 37)
@@ -133,6 +134,19 @@ class CareButton(QPushButton):
         else:
             draw_sprite(p, self.pm, 4, 7-self.lift, 54, 48)
             text(p, (0, 55, 62, 22), self.text(), 12, bold=True)
+
+
+class PanelSupplyButton(SupplyButton):
+    """窄屏给添粮、加水留出位置，读屏仍使用完整说明。"""
+
+    def refresh(self):
+        super().refresh()
+        if self.isEnabled() and self.width() < 156:
+            self.caption = self.label + "空"
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.refresh()
 
 
 class AnchoredTool(QWidget):
@@ -167,37 +181,53 @@ class CompanionPanel(AnchoredTool):
         self.buttons = {}
         self._feedback_until = 0.0
         self.supplies = {}
-        self.setFixedSize(376, 518 if "workshop" in actions else 478 if "corner" in actions else 434)
+        self.setFixedSize(388, 434 if "corner" in actions else 394)
         self.setStyleSheet("""
-            QPushButton {background:#f4eee6; color:#503e36; border:0; border-radius:10px;
-                         font-size:13px; font-weight:500; padding:0 5px;}
-            QPushButton:hover, QPushButton:focus {background:#ebdfcf;}
-            QPushButton:pressed {background:#e2cdb7;}
-            QPushButton#toggle_focus, QPushButton#pause_focus {background:#365950; color:white;}
-            QPushButton#toggle_focus:hover, QPushButton#pause_focus:hover {background:#467467;}
-            QPushButton[link="true"] {background:transparent; font-size:12px;}
-            QPushButton[link="true"]:hover, QPushButton[link="true"]:focus {background:#efe8de;}
-            QPushButton#roam:checked {background:#dcece2; color:#275246;}
-            QPushButton[sizeChoice="true"] {background:transparent; font-size:12px;}
-            QPushButton[sizeChoice="true"]:hover, QPushButton[sizeChoice="true"]:focus {background:#efe8de;}
-            QPushButton[sizeChoice="true"]:checked {background:#dcece2; color:#275246; font-weight:600;}
+            QPushButton {background:#f6eddf; color:#553b30; border:0; border-radius:11px;
+                         font-size:13px; font-weight:500; padding:0 3px;}
+            QPushButton:hover, QPushButton:focus {background:#eedbc4;}
+            QPushButton:pressed {background:#e6ccaf;}
+            QPushButton#chat {background:#93452e; color:white; border-radius:16px; font-weight:600;}
+            QPushButton#chat:hover, QPushButton#chat:focus {background:#70321f;}
+            QPushButton#toggle_focus, QPushButton#pause_focus {background:#e4eee4; color:#285747;}
+            QPushButton#toggle_focus:hover, QPushButton#pause_focus:hover,
+            QPushButton#toggle_focus:focus, QPushButton#pause_focus:focus {background:#cce0ce;}
+            QPushButton[link="true"] {background:transparent; font-size:13px;}
+            QPushButton[link="true"]:hover, QPushButton[link="true"]:focus {background:#f5e9d8;}
+            QPushButton:checked {background:#e1eddf; color:#275246; font-weight:600;}
+            QPushButton#quit {color:#943e28;}
+            QPushButton#dismiss {background:#fff9ec; color:#73533f; font-size:17px; border-radius:13px;}
+            QPushButton#dismiss:hover, QPushButton#dismiss:focus {background:#f3d9b9;}
         """)
-        dismiss = QPushButton("×", self)
-        dismiss.setAccessibleName("关闭面板")
-        dismiss.setGeometry(340, 9, 26, 26)
-        dismiss.setCursor(Qt.CursorShape.PointingHandCursor)
-        dismiss.setStyleSheet("QPushButton {color:white; background:rgba(255,255,255,30); "
-                              "border-radius:13px; font-size:17px;} "
-                              "QPushButton:hover {background:rgba(255,255,255,65);}")
-        dismiss.clicked.connect(self.hide)
+        self.dismiss = QPushButton("×", self)
+        self.dismiss.setObjectName("dismiss")
+        self.dismiss.setAccessibleName("关闭面板")
+        self.dismiss.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.dismiss.clicked.connect(self.hide)
+        self.message = QLabel(self)
+        self.message.setTextFormat(Qt.TextFormat.PlainText)
+        self.message.setWordWrap(True)
+        self.message.setStyleSheet("font-size:14px; color:#633d2e; font-weight:500;")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(17, 181, 17, 11)
+        layout.setContentsMargins(16, 201, 16, 8)
         layout.setSpacing(10)
+        self.pages = QStackedLayout()
+        layout.addLayout(self.pages, 1)
 
-        def row():
+        def page():
+            widget = QWidget()
+            self.pages.addWidget(widget)
+            column = QVBoxLayout(widget)
+            column.setContentsMargins(0, 0, 0, 0)
+            column.setSpacing(6)
+            return column
+
+        column = page()
+
+        def row(parent):
             r = QHBoxLayout()
             r.setSpacing(8)
-            layout.addLayout(r)
+            parent.addLayout(r)
             return r
 
         def attach(r, key, button, height, link=False):
@@ -207,22 +237,28 @@ class CompanionPanel(AnchoredTool):
             button.setFixedHeight(height)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda _=False: self.run(key))
-            r.addWidget(button, 1)
+            if r is not None:
+                r.addWidget(button, 1)
+            else:
+                button.setParent(self)
 
-        if "corner" in actions:
-            bowls = row()
-            for kind in ("food", "water"):
-                button = SupplyButton(kind, window.corner, self.show_feedback)
-                self.supplies[kind] = button
-                bowls.addWidget(button, 1)
-                window.corner.stock_changed.connect(button.refresh)
-        care = row()
+        attach(None, "chat", QPushButton("聊聊天"), 32)
+        self.buttons["chat"].setAccessibleName("和" + window.pack.name + "聊聊天")
+
+        care = row(column)
         for key, label, state, color in CARE:
             b = CareButton(label, sprite(window.pack, state), color)
             attach(care, key, b, 82)
             if key not in (window.pack.life_interactions or {}) and key not in ("feed", "pet"):
                 b.hide()
-        main = row()
+        if "corner" in actions:
+            bowls = row(column)
+            for kind in ("food", "water"):
+                button = PanelSupplyButton(kind, window.corner, self.show_feedback)
+                self.supplies[kind] = button
+                bowls.addWidget(button, 1)
+                window.corner.stock_changed.connect(button.refresh)
+        main = row(column)
         if 'drink' in actions:
             attach(main, 'drink', QPushButton('喂水'), 36)
         for key, label in [('walk','去散步'), ('home','回窝小睡')]:
@@ -237,7 +273,9 @@ class CompanionPanel(AnchoredTool):
         attach(main, "toggle_focus", QPushButton("专注"), 36)
         self.countdown.hide()
         self.buttons["pause_focus"].hide()
-        sizes = row()
+        main.setStretchFactor(self.buttons["toggle_focus"], 2)
+        column = page()
+        sizes = row(column)
         self.size_label = QLabel("桌宠大小")
         self.size_label.setStyleSheet("color:#68564c; font-size:12px; padding-left:9px;")
         sizes.addWidget(self.size_label, 1)
@@ -248,35 +286,51 @@ class CompanionPanel(AnchoredTool):
             choice.setAccessibleName(f"桌宠大小 {label}")
             choice.setCursor(Qt.CursorShape.PointingHandCursor)
             choice.setFixedHeight(29)
-            choice.setProperty("sizeChoice", True)
             choice.clicked.connect(lambda _, s=scale: self.resize_pet(s))
             self.size_buttons[scale] = choice
             sizes.addWidget(choice, 1)
-        tools = row()
-        for key, label in [('roam','自由活动'), ('chat','聊天'), ('notes','记事'), ('settings','设置')]:
-            attach(tools, key, QPushButton(label), 30, True)
-        if "wardrobe" in actions:
-            if "workshop" in actions:
-                styles = row()
-                attach(styles, "wardrobe", QPushButton("皮肤衣橱"), 30)
-                attach(styles, "workshop", QPushButton("社区工坊"), 30)
-            else:
-                attach(tools, "wardrobe", QPushButton("衣橱"), 30, True)
+        tools = row(column)
+        attach(tools, "roam", QPushButton("自由活动"), 34)
         self.buttons["roam"].setCheckable(True)
-        self.buttons["roam"].setVisible('walk' in window.pack.states)
-        footer = row()
+        self.buttons["roam"].setVisible("walk" in window.pack.states)
         if "corner" in actions:
-            attach(footer, "corner", QPushButton("生活角"), 25, True)
+            attach(tools, "corner", QPushButton("生活角"), 34)
+        if "workshop" in actions:
+            attach(tools, "workshop", QPushButton("社区工坊"), 34)
+        options = row(column)
+        for key, label in [("settings", "设置"), ("toggle_silent", "暂时隐藏"), ("quit", "退出桌宠")]:
+            attach(options, key, QPushButton(label), 34, True)
+
+        footer = row(layout)
+        footer.setSpacing(2)
+        if "wardrobe" in actions:
+            attach(footer, "wardrobe", QPushButton("衣橱"), 32, True)
         if "journal" in actions:
-            footer.setSpacing(2)
-            attach(footer, "journal", QPushButton("日记"), 25, True)
+            attach(footer, "journal", QPushButton("日记"), 32, True)
             self.buttons["journal"].setAccessibleName("陪伴日记")
             self.buttons["journal"].setToolTip("陪伴日记 · 查看习惯和管理本地记忆")
-        for key, label in [('toggle_silent','暂时隐藏'), ('recent','提醒中心'), ('quit','退出桌宠')]:
-            attach(footer, key, QPushButton(label), 25, True)
+        attach(footer, "notes", QPushButton("记事"), 32, True)
+        attach(footer, "recent", QPushButton("提醒中心"), 32, True)
+        footer.setStretchFactor(self.buttons["recent"], 2)
         self.buttons["recent"].hide()
+        self.more = QPushButton("更多")
+        self.more.setFixedHeight(32)
+        self.more.setCheckable(True)
+        self.more.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.more.toggled.connect(self._switch_page)
+        footer.addWidget(self.more, 1)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
+
+    def _switch_page(self, expanded):
+        self.pages.setCurrentIndex(int(expanded))
+        self.more.setText("返回" if expanded else "更多")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.dismiss.setGeometry(self.width()-36, 10, 26, 26)
+        self.message.setGeometry(142, 61, self.width()-154, 43)
+        self.buttons["chat"].setGeometry(142, 109, 116, 32)
 
     def dress(self, outfit):
         self.hero = sprite(self.window.pack, "idle", outfit)
@@ -339,11 +393,20 @@ class CompanionPanel(AnchoredTool):
         if toggle.property("activeRound") != f.on:
             toggle.setProperty("activeRound", f.on)
             toggle.setStyleSheet("QPushButton {background:#f4eee6; color:#694637;}" if f.on else "")
+        self._update_message()
         self.update()
+
+    def _update_message(self):
+        message = self.status()
+        if self.message.text() == message:
+            return
+        self.message.setText(message)
+        self.message.setToolTip(message)
 
     def show_feedback(self, message):
         self._feedback = message
         self._feedback_until = time.monotonic() + 6
+        self._update_message()
         self.update()
 
     def status(self):
@@ -390,8 +453,11 @@ class CompanionPanel(AnchoredTool):
         if (self.window.sm.current == "walk" and not self.window.ball.isVisible()
                 and getattr(self.window, "_home_x", None) is None and hasattr(self.window.sm, "force")):
             self.window.sm.force(self.window.pack.default_state)
-        self.refresh()
+        self.more.setChecked(False)
         rect = self.window.frameGeometry()
+        screen = QGuiApplication.screenAt(rect.center()) or QGuiApplication.primaryScreen()
+        self.setFixedWidth(min(388, screen.availableGeometry().width()))
+        self.refresh()
         self.at_anchor(rect, self.size())
         self.show()
         self.activateWindow()
@@ -415,7 +481,11 @@ class CompanionPanel(AnchoredTool):
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key.Key_Escape:
-            self.hide()
+            if self.more.isChecked():
+                self.more.setChecked(False)
+                self.more.setFocus()
+            else:
+                self.hide()
         else:
             super().keyPressEvent(e)
 
@@ -429,50 +499,56 @@ class CompanionPanel(AnchoredTool):
         clip = QPainterPath()
         clip.addRoundedRect(QRectF(self.rect()), 21, 21)
         p.setClipPath(clip)
-        p.fillRect(self.rect(), QColor("#fffbf5"))
-        p.save()
-        p.setClipRect(0, 0, self.width(), 119, Qt.ClipOperation.IntersectClip)
-        sky = QLinearGradient(0, 0, 0, 120)
-        sky.setColorAt(0, QColor("#25394a"))
-        sky.setColorAt(1, QColor("#608380"))
-        p.fillRect(self.rect(), sky)
+        p.fillRect(self.rect(), QColor("#fffcf6"))
+        sky = QLinearGradient(0, 0, self.width(), 152)
+        sky.setColorAt(0, QColor("#ffe1b9"))
+        sky.setColorAt(1, QColor("#fff5de"))
+        p.fillRect(0, 0, self.width(), 152, sky)
         p.setPen(Qt.PenStyle.NoPen)
-        for x,y,r in [(194,37,2),(206,72,1),(160,22,1),(234,18,1),(329,23,2),(354,57,1),(112,46,1)]:
-            p.setBrush(QColor("#ffdfa0"))
-            p.drawEllipse(QPointF(x,y), r, r)
-        p.setBrush(QColor("#ffdf9d"))
-        p.drawEllipse(225, 33, 43, 43)
-        for x,y,w,h,c in [(-72,93,342,100,"#405e58"),(149,84,360,120,"#334f4a"),
-                          (80,103,360,80,"#273f3e")]:
-            p.setBrush(QColor(c))
-            p.drawEllipse(x,y,w,h)
-        draw_sprite(p, self.hero, 225, 6, 130, 112)
-        p.restore()
+        p.setBrush(QColor("#fff3d9"))
+        p.drawEllipse(QPointF(73, 79), 60, 60)
+        p.setBrush(QColor("#eac59a"))
+        p.drawEllipse(QPointF(73, 137), 46, 6)
+        for x, y, r in [(23, 36, 6), (116, 19, 4), (127, 47, 3)]:
+            star = QPainterPath(QPointF(x, y-r))
+            for dx, dy in [(r, 0), (0, r), (-r, 0), (0, -r)]:
+                star.quadTo(x, y, x+dx, y+dy)
+            p.fillPath(star, QColor("#ba743a"))
+        draw_sprite(p, self.hero, 6, 7, 134, 132)
         left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         life = self.life
-        text(p,(21,16,197,37),self.window.pack.name,25,"#fff7e2",True,left)
+        name_width = self.width()-186-(78 if self.supplies else 0)
+        font = QFont()
+        font.setPixelSize(23)
+        font.setWeight(QFont.Weight.DemiBold)
+        p.setFont(font)
+        name = p.fontMetrics().elidedText(self.window.pack.name, Qt.TextElideMode.ElideRight, name_width)
+        text(p, (142, 9, name_width, 34), name, 23, INK, True, left)
         if self.supplies:
+            x = 152 + p.fontMetrics().horizontalAdvance(name)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor("#315860"))
-            p.drawRoundedRect(QRectF(88, 23, 77, 24), 12, 12)
-            text(p,(88,23,77,24),life.feeling,12,"#fff0cc",True)
+            p.setBrush(QColor("#fffaf0"))
+            p.drawRoundedRect(QRectF(x, 16, 68, 22), 11, 11)
+            text(p, (x, 16, 68, 22), life.feeling, 12, "#91512e", True)
         days = f"相伴第 {life.day_count()} 天  ·  {life.stage}"
         if self.supplies:
             days += f"  ·  {life.bond}"
-        text(p,(22,54,222,23),days,12 if self.supplies else 13,"#eef5ec",False,left)
-        text(p,(22,79,205,23),self.status(),13,"#ffda9a",False,left)
+        if self.width() < 360:
+            days = days.replace("  ·  ", "·").replace(" ", "")
+        text(p, (142, 41, self.width()-148, 21), days, 12, "#795943", False, left)
+        p.fillRect(18, self.height()-45, self.width()-36, 1, QColor("#efe3d3"))
         meters = [("饱食",life.hunger,"#db9340"),("心情",life.mood,"#559780"),
                   ("亲密",life.intimacy,"#d87975")]
         if "drink" in self.buttons:
             meters.insert(1, ("水分",life.hydration,"#519aba"))
-        step = 348//len(meters)
+        step = (self.width()-24)//len(meters)
         width = step-15
         for i,(name,value,color) in enumerate(meters):
             x = 21 + step*i
-            text(p,(x,130,56,23),name,12,INK,False,left)
-            text(p,(x+width-40,130,40,23),str(round(value)),13,INK,True,
+            text(p,(x,157,56,23),name,12,INK,False,left)
+            text(p,(x+width-40,157,40,23),str(round(value)),13,INK,True,
                  Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             p.setPen(Qt.PenStyle.NoPen)
             for w,c in [(width,"#eee6da"),(value*width/100,color)]:
                 p.setBrush(QColor(c))
-                p.drawRoundedRect(QRectF(x,157,w,6),3,3)
+                p.drawRoundedRect(QRectF(x,183,w,5),3,3)

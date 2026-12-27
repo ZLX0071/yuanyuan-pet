@@ -84,6 +84,8 @@ def exercise():
         assert Outfit.read(save) == first
         pet.actions["panel"]()
         QTest.qWait(40)
+        panel.more.click()
+        assert panel.buttons["workshop"].isVisible()
         panel.buttons["workshop"].click()
         QTest.qWait(100)
         workshop = find(Workshop)

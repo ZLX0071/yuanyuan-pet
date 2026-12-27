@@ -28,6 +28,17 @@ def exercise():
         pet = panel.window
         tray = qt.findChild(QSystemTrayIcon)
         menu = {a.text(): a for a in tray.contextMenu().actions()}
+        submenu = menu["日常动作"].menu()
+        toggle = next(a for a in submenu.actions() if a.text().startswith("细微动作"))
+        assert toggle.isChecked() and pet.sm.subtle_motion
+        toggle.trigger()
+        assert not pet.sm.subtle_motion and pet.corner.save.get("subtle_motion.v1") is False
+        with patch.object(pet.corner.save, "set", side_effect=OSError("readonly")):
+            toggle.trigger()
+            assert pet.sm.subtle_motion and pet.corner.save.get("subtle_motion.v1") is False
+        toggle.trigger()
+        toggle.trigger()
+        assert pet.sm.subtle_motion and pet.corner.save.get("subtle_motion.v1") is True
         hero = panel.hero.toImage()
         before = pet.sm.pixmaps["idle"][0].toImage()
         menu["打开陪伴面板"].trigger()
@@ -38,6 +49,8 @@ def exercise():
         def corner_dialog():
             return next(w for w in qt.topLevelWidgets() if isinstance(w, CornerDialog) and w.isVisible())
 
+        panel.more.click()
+        assert panel.buttons["corner"].isVisible()
         panel.buttons["corner"].click()
         QTest.qWait(60)
         corner_dialog().buttons["mode", "pin"].click()

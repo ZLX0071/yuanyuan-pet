@@ -1,0 +1,102 @@
+"""Offscreen checks on the actual silk poses and composited wardrobe frames."""
+import os
+from pathlib import Path
+import sys
+from time import perf_counter
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QImage, QPainter, QPixmap
+from PyQt6.QtWidgets import QApplication
+
+from yuanyuan.engine.outfit import Outfit, decorate
+from yuanyuan.engine.portrait import paint_portrait
+
+app = QApplication([])
+sprites = ROOT / "pets/yuanyuan-silk/sprites"
+fmt = QImage.Format.Format_ARGB32_Premultiplied
+
+
+def render(pm, state, index, t, mirror=False, expected=True):
+    frame = QImage(pm.size(), fmt)
+    frame.fill(0)
+    frame.setColorSpace(pm.toImage().colorSpace())
+    frame.setDevicePixelRatio(pm.devicePixelRatio())
+    p = QPainter(frame)
+    size = pm.deviceIndependentSize()
+    p.translate(size.width()/2, size.height())
+    if mirror:
+        p.scale(-1, 1)
+    transform = p.transform()
+    try:
+        result = paint_portrait(p, pm, state, index, t)
+        assert result is expected, (state, index, t)
+        assert p.transform() == transform
+    finally:
+        p.end()
+    return frame
+
+
+def check(pm, state, index):
+    key = pm.cacheKey()
+    original = pm.toImage().convertToFormat(fmt)
+    w, h = pm.width(), pm.height()
+    feet = (0, round(.86*h), w, h-round(.86*h))
+    a = render(pm, state, index, 0.)
+    b = render(pm, state, index, 2.)
+    assert a != b and pm.cacheKey() == key
+    assert render(pm, state, index, 0.) == a
+    for frame in (a, b):
+        assert frame.copy(*feet) == original.copy(*feet), (state, index, w)
+        for x in range(198, 299, 10):
+            for y in range(222, 317, 6):
+                assert frame.pixelColor(round(x*w/484), round(y*h/380)).alpha() == 255, (
+                    state, index, w, x, y)
+        assert all(frame.pixel(x, y) == 0 for x in (0, w-1) for y in range(h))
+        assert all(frame.pixel(x, y) == 0 for y in (0, h-1) for x in range(w))
+
+
+for state, count in (("idle", 8), ("pet", 7), ("sleep", 1)):
+    for index in range(count):
+        raw = QPixmap(str(sprites / state / f"{index:02}.png"))
+        assert not raw.isNull()
+        for outfit in (Outfit(), Outfit("cap", "scarf", body="sailor")):
+            source = decorate(raw, state, index, outfit)
+            check(source, state, index)
+            for dpr in (1, 2):
+                pm = source.scaled(136*dpr, 106*dpr, Qt.AspectRatioMode.KeepAspectRatio,
+                                   Qt.TransformationMode.SmoothTransformation)
+                pm.setDevicePixelRatio(dpr)
+                check(pm, state, index)
+    print(f"✓ {state} × {count} 原画和穿戴、原尺寸及 1×/2×、固定足爪、透明边缘和内层覆盖")
+
+raw = QPixmap(str(sprites / "idle/00.png"))
+# Track the dark nose independently from the fur, across a complete sway cycle.
+def nose(frame):
+    points = [(x, y) for y in range(124, 155) for x in range(231, 274)
+              if frame.pixelColor(x, y).lightness() < 90]
+    return tuple(sum(axis)/len(points) for axis in zip(*points))
+
+
+centres = [nose(render(raw, "idle", 0, i/30)) for i in range(202)]
+for axis in zip(*centres):
+    assert 2 < max(axis)-min(axis) < 4
+    assert max(abs(a-b) for a, b in zip(axis, axis[1:])) < .5
+for state, region in (("idle", (204, 249, 76, 39)), ("sleep", (96, 185, 76, 49))):
+    pose = QPixmap(str(sprites / state / "00.png"))
+    assert render(pose, state, 0, 0.).copy(*region) != render(pose, state, 0, 2.).copy(*region)
+print("✓ 鼻尖 202 帧连续性、坐姿胸口与睡姿背部呼吸")
+for state, index in (("walk", 0), ("idle", -1), ("sleep", 1)):
+    assert render(raw, state, index, 0., expected=False).pixel(241, 140) == 0
+assert render(raw, "idle", 0, 1., mirror=True) == render(raw, "idle", 0, 1.).mirrored(True, False)
+print("✓ 镜像、无效帧与非适用状态回退")
+for dpr in (1, 2):
+    pm = raw.scaledToWidth(135*dpr, Qt.TransformationMode.SmoothTransformation)
+    pm.setDevicePixelRatio(dpr)
+    start = perf_counter()
+    for i in range(150):
+        render(pm, "idle", 0, i/30)
+    print(f"✓ {dpr}× {pm.width()} px 150 帧平均 {(perf_counter()-start)*1000/150:.3f} ms/帧")

@@ -9,7 +9,7 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtGui import QPixmap
 
 from ..content.models import Behavior, PetPack
-from .motion import CLIPS, GESTURES as GESTURES, available_gestures
+from .motion import CLIPS, GESTURES as GESTURES, available_gestures, idle_timing
 
 EVENT_TRIGGERS = {"click", "double_click", "drag_start", "drag_end"}
 AUTO_TRIGGERS = {"random", "idle_time", "stat"}
@@ -36,6 +36,8 @@ class StateMachine(QObject):
         self._last_auto = 0.0
         self.focus = None     # FocusTimer（M4.5 专注陪伴）：非 None 且 on 时不做自动决策
         self.gestures = available_gestures(pack, pixmaps)
+        self.subtle_motion = pack.path.name == "yuanyuan-silk"
+        self._idle_cycle = None
         self._gesture = None
         self._next_gesture = self._frame_t0 + random.uniform(55, 95) if self.gestures else float("inf")
         self._decision_timer = QTimer(self)
@@ -92,9 +94,15 @@ class StateMachine(QObject):
         elapsed = time.monotonic() - self._frame_t0
         if state.timeline:
             ms = max(0, int(elapsed * 1000))
+            timeline = state.timeline
             if state.loop:
-                ms %= sum(duration for _, duration in state.timeline)
-            for index, duration in state.timeline:
+                cycle, ms = divmod(ms, sum(duration for _, duration in timeline))
+                if self.subtle_motion and self.current == "idle":
+                    if cycle != self._idle_cycle:
+                        self._idle_timing = idle_timing(timeline, cycle)
+                        self._idle_cycle = cycle
+                    timeline = self._idle_timing
+            for index, duration in timeline:
                 if ms < duration:
                     return frames[index]
                 ms -= duration

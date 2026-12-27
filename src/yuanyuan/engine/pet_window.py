@@ -15,6 +15,7 @@ from .animator import StateMachine
 from .fetch import FetchBall
 from .gait import Gait
 from .physics import VerticalPhysics
+from .portrait import paint_portrait
 
 STROKE_HINT = "不用按键，在脸上左右来回摸一摸"
 DRAG_THRESHOLD = 6  # px；超过视为拖拽而非点击
@@ -390,7 +391,18 @@ class PetWindow(QWidget):
         painter.translate(cx, self.height())
         painter.rotate(tilt)
         painter.scale(face, scale)
-        painter.drawPixmap(QPointF(-size.width() / 2, -size.height()), pm)
+        layered = False
+        current = self.sm.current
+        if (self.sm.subtle_motion and current in ("idle", "sleep", "pet")
+                and not self.gait.route and not self.sm.gesturing):
+            # Look, carry and transition sprites have their own silhouettes.
+            key = pm.cacheKey()
+            for i, source in enumerate(self.sm.pixmaps[current]):
+                if source.cacheKey() == key:
+                    layered = paint_portrait(painter, pm, current, i, t)
+                    break
+        if not layered:
+            painter.drawPixmap(QPointF(-size.width() / 2, -size.height()), pm)
         painter.restore()
 
         if self.pack.path.name == "yuanyuan-silk" and not self.gait.route:

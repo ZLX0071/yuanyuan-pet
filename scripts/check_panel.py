@@ -11,7 +11,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QObject, Qt, pyqtSignal
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QWidget
 from yuanyuan.content.pack_loader import load_pack
@@ -24,6 +24,71 @@ from yuanyuan.sense.focus import FocusTimer
 class TestSave(dict):
     set = dict.__setitem__
     set_many = dict.update
+
+
+class TestCorner(QObject):
+    stock_changed = pyqtSignal()
+    visits = asking = manual_water = meal = trip = None
+
+    def full(self, kind):
+        return kind == "food"
+
+
+def check_full_panel(pet, preview):
+    pet.pack = load_pack(ROOT / "pets/yuanyuan-silk")
+    pet.pack.scale = .28
+    pet.corner = TestCorner()
+    life = Evolution(pet.pack, TestSave())
+    focus = FocusTimer()
+    calls = []
+    keys = ("corner", "workshop", "wardrobe", "drink", "journal", "chat", "recent", "settings",
+            "toggle_silent", "quit", "notes", "home", "walk", "roam", "resize_pet")
+    actions = {key: lambda *args, k=key: calls.append(k) for key in keys}
+    panel = CompanionPanel(pet, life, actions, focus)
+    panel.buttons["recent"].show()
+    panel.present()
+    QTest.qWait(100)
+    assert panel.buttons["wardrobe"].isVisible() and panel.buttons["journal"].isVisible()
+    assert not panel.buttons["quit"].isVisible()
+    assert panel.message.text() == panel.status()
+    if preview:
+        assert panel.grab().save(preview)
+    QTest.mouseClick(panel.more, Qt.MouseButton.LeftButton)
+    assert panel.buttons["corner"].isVisible() and panel.buttons["workshop"].isVisible()
+    assert not panel.buttons["feed"].isVisible()
+    if preview:
+        target = Path(preview)
+        assert panel.grab().save(str(target.with_name(target.stem + "-more" + target.suffix)))
+    QTest.keyClick(panel, Qt.Key.Key_Escape)
+    assert panel.isVisible() and panel.buttons["feed"].isVisible()
+    panel.setFixedWidth(320)
+    panel.buttons["recent"].setText("将到点 · 99")
+    for expanded in (False, True):
+        panel.more.setChecked(expanded)
+        QTest.qWait(40)
+        for b in [*panel.buttons.values(), *panel.supplies.values(), *panel.size_buttons.values(), panel.more]:
+            if b.isVisible():
+                assert panel.rect().contains(b.mapTo(panel, b.rect().bottomRight())), b.objectName()
+                assert b.width() >= b.fontMetrics().horizontalAdvance(b.text()), b.text()
+    panel.more.setChecked(False)
+    focus.start(focus.now())
+    panel.refresh()
+    assert panel.countdown.isVisible() and not panel.buttons["home"].isVisible()
+    focus.pause(focus.now())
+    panel.refresh()
+    assert "继续" in panel.buttons["pause_focus"].text() and "暂停" in panel.message.text()
+    focus.cancel()
+    panel.refresh()
+    assert panel.buttons["home"].isVisible() and not panel.countdown.isVisible()
+    panel.more.click()
+    QTest.mouseClick(panel.buttons["workshop"], Qt.MouseButton.LeftButton)
+    QTest.qWait(30)
+    assert calls == ["workshop"] and not panel.isVisible()
+    panel.present()
+    assert not panel.more.isChecked()
+    QTest.mouseClick(panel.buttons["chat"], Qt.MouseButton.LeftButton)
+    QTest.qWait(30)
+    assert calls == ["workshop", "chat"] and not panel.isVisible()
 
 
 def main():
@@ -48,11 +113,13 @@ def main():
     pet.move(500, 600)
     panel.present()
     QTest.qWait(65)
-    assert panel.size_buttons[.28].isChecked()
+    QTest.mouseClick(panel.more, Qt.MouseButton.LeftButton)
+    assert panel.size_buttons[.28].isVisible() and panel.size_buttons[.28].isChecked()
     for size in (.36, .23, .28):
         QTest.mouseClick(panel.size_buttons[size], Qt.MouseButton.LeftButton)
         assert panel.isVisible() and pet.pack.scale == size
         assert [s for s, b in panel.size_buttons.items() if b.isChecked()] == [size]
+    QTest.mouseClick(panel.more, Qt.MouseButton.LeftButton)
     pet.sm.current = "sleep"
     assert "呼噜" in panel.status()
     focus.start(focus.now())
@@ -63,8 +130,6 @@ def main():
     with patch("time.time", return_value=now):
         store["last_use_bath"] = now - 1
         panel.refresh()
-        if preview:
-            assert panel.grab().save(preview)
         for key, *_ in CARE:
             rule = pet.pack.life_interactions[key]
             rule["cooldown_min"] = 2
@@ -99,7 +164,8 @@ def main():
         bubble.show_text("拜拜！", .05)
         QTest.qWait(320)
         assert not bubble.isVisible()
-    print("✓ 体型即调、状态提示、五项冷却倒计时与到期恢复、气泡穿透与切换、显示器边界", len(app.screens()))
+    check_full_panel(pet, preview)
+    print("✓ 聊天、更多、320 宽度、专注暂停与恢复布局、体型即调、状态提示、五项冷却倒计时与到期恢复、气泡穿透与切换、显示器边界", len(app.screens()))
 
 
 if __name__ == "__main__":
