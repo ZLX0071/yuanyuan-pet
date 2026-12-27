@@ -25,6 +25,9 @@ def _inspect(zf):
         raise ImportError_("压缩包超过 4096 项或解压后超过 256 MB")
     seen, roots, manifests = set(), set(), []
     for f in files:
+        # Windows zipfile normalizes separators before exposing filename.
+        if f.orig_filename != f.filename:
+            raise ImportError_("压缩包内含不安全路径")
         name = f.filename.removesuffix("/")
         parts = name.split("/")
         if (len(parts) > 20 or any(not p or p.endswith((" ", ".")) or PureWindowsPath(p).is_reserved()

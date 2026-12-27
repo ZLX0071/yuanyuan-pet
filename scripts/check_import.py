@@ -24,7 +24,11 @@ def check(ok: bool, msg: str) -> None:
 def make_zip(zip_path: Path, entries: dict[str, bytes | str]) -> None:
     with zipfile.ZipFile(zip_path, "w") as zf:
         for name, data in entries.items():
-            zf.writestr(name, data)
+            # ZipInfo(name) normalizes backslashes on Windows. Preserve the
+            # supplied entry spelling in both ZIP headers for this fixture.
+            entry = zipfile.ZipInfo()
+            entry.filename = name
+            zf.writestr(entry, data)
 
 
 MANIFEST = """{"format_version": "0.1",
