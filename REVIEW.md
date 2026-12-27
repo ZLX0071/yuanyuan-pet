@@ -537,3 +537,14 @@ unset YUANYUAN_AI_API_KEY YUANYUAN_AI_BASE_URL YUANYUAN_AI_MODEL YUANYUAN_AI_TRU
 - [Windows CI](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52108431962) 在 46fbbf0 完成 38 组离屏、14 组原生检查和 EXE 验收。核对模型指令无效、取球和安慰动作、窗口避让、停止后迟到不触发、单实例召回、成品强制中断与重启恢复。[Windows x64 附件](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52108431962/artifacts/17975976251) 共 57,151,165 字节，SHA-256 为 4950e2a4e00b763c30f5fd755dc232f125c64e94dadbe7f4aa5547cc45e3be5a。
 - 限制。仅匹配明确的中文短句，长篇与隐含情绪可能无动作。聊天窗和缘缘位于不同屏幕或两侧都放不下时，缘缘留在自身屏幕底边，可能被窗口遮挡。未做真实模型质量评估，Windows 是托管运行器，未验证实体机混合缩放多屏或发行商签名。
 - 通过。Windows 本地副本与 GitHub 构建的 SHA-256 一致，ZIP 逐项 CRC 校验通过，根目录含 YuanyuanPet.exe。
+
+## 多轮倾诉、皮肤衣橱和社区工坊 · bf0a7bb
+
+- 启动可用解压后的缘缘桌宠.app 或 YuanyuanPet.exe。使用奶油卷毛缘缘，右键面板进入聊天、皮肤衣橱或社区工坊。测试全部使用隔离存档和虚构对话。
+- 主线增加「本机倾诉」、多行输入、分句判断和短期话题。先说改了三遍方案，再说又得重做，即使后句省略工作背景也能承接。已有动作开关、停止和专注限制继续生效。本机倾诉不写聊天历史、不自动记事、不调用模型，结束或关窗清空。普通 AI 沿用历史和摘要规则，新增固定倾听提示，不附加本地情绪分类。已识别倾诉跳过额外的待办提取，避免「开会」等触发二次外发。
+- 新增 scripts/check_listening.py 和 scripts/check_context.py，覆盖长段、引用、转述、好转、拒绝、换话题、跨日、过期、昨日互动、静默及分享隔离。修复「不太开心」被判为开心和转述后又讲自己时漏识别。替身记录普通 AI 请求，并断言本机倾诉没有发出请求，也没有出现在后续普通聊天、存档或日志中。演示由 Qt 实际窗口合成，使用模拟时间、昨日记录和点击，右侧文字是说明。
+- 皮肤专题新增四套穿搭、蜂蜜色、收藏和试穿，校准头颈饰及小跑位置。社区专题新增六套示例、带校验的穿搭码、导入预览和独立收藏。scripts/check_looks.py、scripts/check_workshop.py 覆盖取消、读写失败、旧数据、错误码和往返。集成测试从面板进入衣橱换装、工坊生成分享码、预览另一套并确认换装，检查托盘入口。此版为同造型离线交换，不含公开发布和在线社区。
+- Mac Apple Silicon 执行 .venv/bin/python scripts/verify_mac.py，通过 42 组离屏、19 组 Cocoa 检查、成品启动和异常恢复。另以同一隔离存档连续启动成品两次，保留两处收藏、穿搭、普通历史、日记、陪伴开关和生活角。应用及 ZIP 解压副本通过 codesign 深度严格验签。仅本地签名，未公证。ZIP SHA-256 为 57223cdbb6927bcac038e900e6c3eace3cd9f42b70228f1d5b63e242031f78df。
+- [Windows CI](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52110958678) 通过 42 组离屏和 17 组原生检查，含倾诉隐私、工坊换装、1,600 种编码往返及只读失败路径。EXE 重复启动召回、强制中断、重启、暂停计时保留及正常退出通过。[Windows x64 附件](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52110958678/artifacts/17976518253) 共 57,179,484 字节，SHA-256 为 2a5910d02a08830266e66b3c94fa23fb213d5acf82ae0eb66389ff298b9368ac。
+- 限制与后续。未用真实模型评价回复质量。中文规则仍可能误解反讽、复杂转述或长距离指代。Windows 使用托管运行器，未验证发行商签名和实体机混合缩放多屏。建议优先补充虚构的反讽和转述用例，观察误安慰率，不收集个人聊天。
+- Windows 下载副本与构建附件摘要相符，逐项 CRC 校验通过，根目录含 YuanyuanPet.exe。
