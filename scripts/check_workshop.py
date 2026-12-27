@@ -1,4 +1,4 @@
-"""Isolated Qt workshop checks. Optional argument: screenshot destination."""
+"""Isolated Qt workshop checks. Optional arguments: workshop screenshot (or -), postcard screenshot."""
 from itertools import product
 import os
 from pathlib import Path
@@ -12,12 +12,14 @@ sys.path.insert(0, str(ROOT / "src"))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QImage, QPixmap
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
 from yuanyuan.content.pack_loader import load_pack
 from yuanyuan.engine.workshop import (KEY, EXAMPLES, Workshop, encode, decode,
                                       HEAD, NECK, BODY, DYES, Outfit)
+from yuanyuan.engine import postcard
 from yuanyuan.life.save import Save
 
 
@@ -25,6 +27,51 @@ def click(b):
     assert b.isEnabled() and b.isVisible(), b.objectName()
     QTest.mouseClick(b, Qt.MouseButton.LeftButton)
     QApplication.processEvents()
+
+
+def check_postcard(w, folder):
+    target = Path(folder) / "模拟穿搭.PNG"
+    target.write_bytes(b"original")
+    w.entry.setText("PRIVATE-TEST")
+    w.name.setText("PRIVATE-TEST")
+    click(w.postcard)
+    dialog = QApplication.activeModalWidget()
+    assert isinstance(dialog, postcard.Postcard)
+    assert encode(w.draft) in dialog.preview.accessibleName()
+    assert dialog.image.width() == 1440 and dialog.image.height() == 960
+    assert dialog.image == postcard.render_card(w.base, w.draft, EXAMPLES[0][0], encode(w.draft))
+    assert dialog.preview.pixmap().toImage() == dialog.image
+    if len(sys.argv) == 3:
+        assert dialog.grab().save(sys.argv[2])
+    for path, msg in (("", "取消"), (str(target)+".jpg", ".png"),
+                      (str(Path(folder)/"missing"/"test.png"), "失败")):
+        with patch.object(postcard, "choose_png", return_value=path):
+            click(dialog.export)
+        assert msg in dialog.status.text() and dialog.isVisible()
+        assert target.read_bytes() == b"original" and not Path(str(target)+".jpg").exists()
+    with patch.object(postcard, "choose_png", return_value=str(target)):
+        with patch.object(QImage, "save", return_value=False):
+            click(dialog.export)
+        assert "失败" in dialog.status.text() and target.read_bytes() == b"original"
+        click(dialog.export)
+    assert "已保存" in dialog.status.text()
+    png = QImage(str(target))
+    assert png == dialog.image and not png.textKeys()
+    assert target.read_bytes().startswith(b"\x89PNG") and b"PRIVATE-TEST" not in target.read_bytes()
+    click(dialog.cancel)
+    assert w.isVisible() and QApplication.activeModalWidget() is None
+    click(w.cards[1])
+    click(w.postcard)
+    other = QApplication.activeModalWidget()
+    assert other.image != png and encode(w.draft) in other.preview.accessibleName()
+    QTest.keyClick(other, Qt.Key.Key_Escape)
+    QApplication.processEvents()
+    with patch.object(w, "base", QPixmap()):
+        click(w.postcard)
+        assert "无法生成" in w.status.text() and QApplication.activeModalWidget() is None
+    w.entry.clear()
+    click(w.cards[0])
+    print("Postcard preview, cancel, errors, atomic overwrite and PNG pixel checks OK")
 
 
 def main(folder):
@@ -53,10 +100,11 @@ def main(folder):
         raise AssertionError("unsupported pack")
     with patch.object(QApplication, "clipboard") as clipboard:
         w = open_room()
-        if len(sys.argv) == 2:
+        if len(sys.argv) >= 2 and sys.argv[1] != "-":
             assert w.grab().save(sys.argv[1])
         print("Qt", app.platformName(), w.size(), w.stage.size())
         assert not w.entry.text()
+        check_postcard(w, folder)
         initial = w.stage.pixmap().toImage()
         click(w.cards[2])
         assert w.draft == EXAMPLES[2][1] and w.stage.pixmap().toImage() != initial
@@ -86,6 +134,11 @@ def main(folder):
     w.entry.setText(code)
     click(w.check)
     assert w.draft == looks[-1] and not calls and save.get(KEY) is None
+    click(w.postcard)
+    imported = QApplication.activeModalWidget()
+    assert imported.image == postcard.render_card(w.base, looks[-1], "奶油卷毛", code)
+    click(imported.cancel)
+    assert not calls and save.get(KEY) is None and w.draft == looks[-1]
     with patch.object(save, "set", side_effect=PermissionError):
         click(w.favorite)
         assert not w.saved and "未更新" in w.status.text()

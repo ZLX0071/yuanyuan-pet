@@ -12,6 +12,7 @@ class Visits:
     def __init__(self, home, quiet, say, dismiss, respond):
         self.home, self.pet, self.life = home, home.pet, home.life
         self.quiet, self.say, self.dismiss, self.respond = quiet, say, dismiss, respond
+        self.checkin = None
         self.presence = Presence()
         self.here = False
         self.welcome_until = self.next_invite = self.next_welcome = 0.
@@ -137,6 +138,8 @@ class Visits:
                 self.pet.sm._start_gesture("thanks", now)
             elif self.offer == "welcome":
                 self.line = "终于等到你啦，点我抱抱！" if close else "欢迎回来！点我摸摸头吧。"
+                if self.checkin:
+                    self.line = self.checkin() or self.line
                 self.pet.sm._start_gesture("wave", now)
                 self.pet._touch_time = now
             else:

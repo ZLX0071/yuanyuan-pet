@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import (QApplication, QButtonGroup, QDialog, QGridLayout,
                              QHBoxLayout, QLabel, QLineEdit, QPushButton,
                              QToolButton, QVBoxLayout)
 
+from .postcard import Postcard, render_card
 from .outfit import BODY, DYES, HEAD, NECK, RIG, Outfit, decorate
 
 KEY = f"workshop.v1.{RIG}"
@@ -16,7 +17,7 @@ FIELDS = (
     ("head", HEAD, ("", "bow", "daisy", "cap")),
     ("neck", NECK, ("", "scarf", "tie", "bell")),
     ("dye", DYES, ("berry", "lake", "pine", "grape", "honey")),
-    ("body", BODY, ("", "sailor", "knit", "denim")),
+    ("body", BODY, ("", "sailor", "knit", "denim", "moon", "heart")),
     ("fabric", DYES, ("berry", "lake", "pine", "grape", "honey")),
 )
 EXAMPLES = (
@@ -209,6 +210,7 @@ class Workshop(QDialog):
         outer.addLayout(footer)
         self.status = note("")
         footer.addWidget(self.status, 1)
+        self.postcard = button(footer, "postcard", "制作明信片", self.show_postcard)
         self.cancel = button(footer, "cancel", "关闭", self.reject)
         self.browse(False)
         self.adjustSize()
@@ -289,6 +291,19 @@ class Workshop(QDialog):
             return
         self.preview(look, "分享码预览")
         self.status.setText("这套已在本机收藏中。" if look in self.saved else "预览成功。点「收藏到本机」保存这套穿搭。")
+
+    def show_postcard(self):
+        look = self.draft
+        title = next((name for name, sample in EXAMPLES if sample == look), "奶油卷毛")
+        code = encode(look)
+        try:
+            image = render_card(self.base, look, title, code)
+        except ValueError:
+            self.status.setText("无法生成明信片，请检查奶油卷毛素材。")
+            return
+        card = Postcard(self, image, code)
+        self.finished.connect(card.reject)
+        card.open()
 
     def copy_code(self):
         QApplication.clipboard().setText(encode(self.draft))

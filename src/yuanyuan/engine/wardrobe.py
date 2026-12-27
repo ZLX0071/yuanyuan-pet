@@ -119,14 +119,21 @@ class Wardrobe(QDialog):
         heading = QLabel("精选套装")
         heading.setObjectName("label")
         options.addWidget(heading)
-        cards = row(options)
-        for key, (name, outfit, tint) in LOOKS.items():
+        columns = 3 if screen.width() < 940 else 6
+        for index, (key, (name, outfit, tint)) in enumerate(LOOKS.items()):
+            if index % columns == 0:
+                cards = row(options)
             card = QToolButton()
             card.setObjectName("look_" + key)
             card.setText(name)
-            card.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
             card.setIcon(self.icon(outfit))
-            card.setIconSize(QSize(68, 54) if compact else QSize(90, 71))
+            if columns == 3 and not compact:
+                card.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+                card.setIconSize(QSize(44, 35))
+            else:
+                card.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+                card.setIconSize(QSize(66, 52) if compact else QSize(88, 69))
+            card.setMinimumWidth(card.fontMetrics().horizontalAdvance(name) + 16)
             card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             card.setCursor(Qt.CursorShape.PointingHandCursor)
             card.setCheckable(True)
@@ -155,7 +162,10 @@ class Wardrobe(QDialog):
                 options.addWidget(label)
                 line = row(options)
             group = QButtonGroup(self)
-            for key, item in choices.items():
+            for index, (key, item) in enumerate(choices.items()):
+                if compact and slot == "body" and index == 3:
+                    line = row(options)
+                    line.addSpacing(64)
                 name = item[0] if choices is DYES else item
                 b = button(line, name, lambda _, s=slot, k=key: self.choose(s, k))
                 if choices is DYES:

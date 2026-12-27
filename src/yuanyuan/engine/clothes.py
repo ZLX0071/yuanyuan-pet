@@ -2,7 +2,8 @@
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
 
-BODY = {"": "不穿", "sailor": "条纹衫", "knit": "针织衫", "denim": "背带装"}
+BODY = {"": "不穿", "sailor": "条纹衫", "knit": "针织衫", "denim": "背带装",
+        "moon": "星月睡衣", "heart": "爱心卫衣"}
 
 
 def curve(x, y, *segments):
@@ -84,9 +85,39 @@ def silhouette(state, index, pose):
     return FRONT, False
 
 
+def patch(p, kind, base):
+    """Draw an embroidered motif around the visible center of the fabric."""
+    cream = QColor("#fff5dc")
+    p.setPen(QPen(base.darker(150), 1))
+    if kind == "moon":
+        p.setBrush(QColor("#ffdb78"))
+        p.drawPath(curve(2, -9, (-4, -4, -2, 4, 8, 4),
+                         (4, 12, -9, 9, -9, 0), (-9, -6, -4, -10, 2, -9)))
+        p.setPen(Qt.PenStyle.NoPen)
+        for x, y, size in [(5, -4, 3.8), (-12, -6, 2), (11, 7, 1.6)]:
+            p.save()
+            p.translate(x, y)
+            p.scale(size, size)
+            p.setBrush(cream)
+            p.drawPath(curve(0, -1, (.2, -.2), (1, 0), (.2, .2), (0, 1),
+                             (-.2, .2), (-1, 0), (-.2, -.2)))
+            p.restore()
+    else:
+        heart = curve(0, 9, (-2, 7, -10, 2, -10, -3),
+                      (-10, -9, -3, -10, 0, -5), (3, -10, 10, -9, 10, -3),
+                      (10, 2, 2, 7, 0, 9))
+        p.setBrush(QColor("#ed4869"))
+        p.setPen(QPen(cream, 2.3))
+        p.drawPath(heart)
+        p.setPen(QPen(QColor("#ffc0c9"), 1.3, Qt.PenStyle.DashLine))
+        p.scale(.72, .72)
+        p.drawPath(heart)
+
+
 def garment(p, kind, color, state, index, pose):
     path, profile = silhouette(state, index, pose)
     bowed = path is BOW
+    sleeping = path is NAP
     box = path.boundingRect()
     p.save()
     # Paint inside the original alpha, including subpixel antialiasing at the fur.
@@ -119,6 +150,46 @@ def garment(p, kind, color, state, index, pose):
             for y in range(0, int(h), 5):
                 seam(QColor(255, 250, 231, 75), 1.1, (x, y), (x+1.4, y+2), (x+2.8, y))
         seam(ivory, 3, (0, h-5), (w*.25, h-2, w*.75, h-2, w, h-8))
+    elif kind in ("moon", "heart"):
+        if kind == "moon":
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 246, 205, 205))
+            for row, y in enumerate(range(3, int(h), 9)):
+                for x in range(3 + row % 2 * 6, int(w), 12):
+                    p.drawEllipse(QPointF(x, y), .9, .9)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            seam(ivory, 1.4, (0, h-6), (w*.4, h-1, w*.7, h-1, w, h-8))
+        else:
+            # Ribbed trim, contrast sleeves and a pair of hood cords.
+            for x in (2, w-2):
+                seam(base.darker(125), 8, (x, 0), (x, h))
+                seam(ivory, 1.4, (x, h*.56), (x, h*.75))
+            seam(base.darker(135), 5, (0, h-5), (w*.3, h-1, w*.7, h-1, w, h-6))
+            if not profile and state not in ("eat", "drag"):
+                for sign in (-1, 1):
+                    x = w*.5 + sign*7
+                    seam(ivory, 1.4, (x, 1), (x+sign*4, 13))
+                    seam(base.darker(155), 2, (x+sign*4, 13), (x+sign*4, 15))
+        if state not in ("eat", "drag"):
+            p.save()
+            if bowed:
+                p.translate(w*.31, h*.66)
+                p.scale(.55, .55)
+            elif sleeping:
+                p.translate(w*.35, h*.49)
+                p.scale(.85, .85)
+            elif state == "catch" and index == 0:
+                p.translate(w*.39, h*.36)
+                p.scale(.79, .79)
+            elif profile and state != "run":
+                p.translate(w*.30, h*.63)
+                p.scale(.9, .9)
+            elif profile:
+                p.translate(w*.36, h*.58)
+            else:
+                p.translate(w*.5, h*.62)
+            patch(p, kind, base)
+            p.restore()
     else:
         # Contrasting undershirt, woven straps and brass buttons.
         p.fillRect(QRectF(0, 0, w, h*.48), ivory)
@@ -131,7 +202,7 @@ def garment(p, kind, color, state, index, pose):
         seam(ivory, .9, (w*.5-6, h*.63), (w*.5+6, h*.63),
              (w*.5+5, h*.8), (w*.5, h*.87), (w*.5-5, h*.8), (w*.5-6, h*.63))
 
-    if kind != "denim" and state not in ("eat", "drag") and not bowed:
+    if kind in ("knit", "sailor") and state not in ("eat", "drag") and not bowed:
         p.save()
         p.translate(w*.36 if profile else w*.65, h*.53 if profile else h*.65)
         p.setPen(Qt.PenStyle.NoPen)

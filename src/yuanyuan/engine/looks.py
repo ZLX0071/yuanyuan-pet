@@ -10,6 +10,8 @@ LOOKS = {
     "meadow": ("雏菊漫步", Outfit("daisy", "bell", "honey", "denim", "pine"), "#edf4de"),
     "pudding": ("焦糖布丁", Outfit("bow", "tie", "berry", "knit", "honey"), "#fcebd7"),
     "lilac": ("紫藤茶会", Outfit("cap", "tie", "grape", "knit", "grape"), "#f1eafa"),
+    "moon": ("星河晚安", Outfit("bow", "", "grape", "moon", "lake"), "#e6edff"),
+    "heart": ("草莓甜心", Outfit("daisy", "", "honey", "heart", "berry"), "#ffe6eb"),
 }
 SLOTS = dict(head=HEAD, neck=NECK, dye=DYES, body=BODY, fabric=DYES)
 

@@ -152,7 +152,31 @@ class ChatWindow(QWidget):
             button.clicked.connect(lambda _, word=label: self._shortcut(word))
             shortcuts.addWidget(button)
         self.set_online(False)
+        self.care = QFrame()
+        self.care.setObjectName("checkin")
+        self.care.setStyleSheet("""
+            QFrame#checkin {background:#fff0db; border:1px solid #efd6b4; border-radius:12px;}
+            #checkin QLabel {color:#774b2b; font-size:13px;}
+            #checkin QPushButton {background:#fffaf3; color:#76492d; padding:5px 9px; font-size:13px;}
+            #checkin QPushButton#accept {background:#366859; color:white;}
+            #checkin QPushButton:hover {border:1px solid #a76a39;}
+        """)
+        box = QVBoxLayout(self.care)
+        box.setContentsMargins(11, 8, 11, 8)
+        box.setSpacing(6)
+        self.care_text = QLabel()
+        self.care_text.setWordWrap(True)
+        box.addWidget(self.care_text)
+        buttons = QHBoxLayout()
+        self.care_yes = QPushButton()
+        self.care_yes.setObjectName("accept")
+        self.care_no = QPushButton()
+        buttons.addWidget(self.care_yes)
+        buttons.addWidget(self.care_no)
+        box.addLayout(buttons)
+        self.care.hide()
         root.addWidget(self.view, 1)
+        root.addWidget(self.care)
         root.addWidget(self.quick)
         root.addLayout(row)
 

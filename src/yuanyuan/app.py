@@ -42,6 +42,7 @@ from yuanyuan.engine.animator import GESTURES, StateMachine
 from yuanyuan.engine.outfit import RIG, POSES, Outfit, decorate
 from yuanyuan.engine.wardrobe import Wardrobe
 from yuanyuan.engine.workshop import Workshop
+from yuanyuan.life.checkin import CheckIn, LABELS
 from yuanyuan.life.listening import Listening, LISTEN_STYLE
 from yuanyuan.engine.bowls import meal_frame
 from yuanyuan.engine.carry import carry_frame
@@ -483,6 +484,7 @@ def _run(argv, app, log_file):
     ai_lock = threading.Lock()
     shared = None
     listening = Listening()
+    checkin = CheckIn(save) if supports_outfit else None
     private = False
     reactions = None
     preview = None
@@ -523,6 +525,7 @@ def _run(argv, app, log_file):
             return
         if not on:
             refresh_recall(reset=True)
+            show_checkin()
             return
         seen = preview
         refresh_recall()
@@ -532,7 +535,9 @@ def _run(argv, app, log_file):
         if enabled and hint and destination(provider) and chat_window.share_btn.isVisible():
             reactions.stop()
             listening.clear()
+            checkin.leave()
             shared = SharedChat(provider, hint)
+            show_checkin()
             threading.Thread(target=shared_worker, args=(shared,), daemon=True).start()
             chat_window.view.clear()
             chat_window.append("pet", "这次聊天里，我可以想起这段小事啦。想聊点什么？")
@@ -544,6 +549,7 @@ def _run(argv, app, log_file):
         end_sharing()
         listening.clear()
         reactions.stop()
+        checkin.leave()
         private = on
         refresh_recall()
         chat_window.details_btn.setChecked(False)
@@ -556,12 +562,68 @@ def _run(argv, app, log_file):
             if chat_window.isVisible():
                 chat_window.load_history(save.get("chat_history", []) or [])
         chat_window.edit.setFocus()
+        show_checkin()
+
+    def show_checkin():
+        w = chat_window
+        if not checkin:
+            return
+        checkin.expire()
+        item = checkin.offer or checkin.item
+        if shared or w.details_btn.isChecked() or not (item or checkin.failed):
+            w.care.hide()
+            return
+        if checkin.failed:
+            line = "存档写入或读取失败，本次暂停关心。请检查存档并重试清除。"
+            yes, no = "", "重试清除"
+        elif checkin.offer:
+            day = item["day"][5:].replace("-", "/")
+            line = f"{day} 17 点后，想让我问问{LABELS[item['kind']]}吗？本机只记类别、日期和问候状态，当晚过期。"
+            yes, no = "好，就这一次", "不用啦"
+        elif checkin.ready():
+            line = "昨天那件事，想聊聊吗？点「本机聊聊」再说，内容只留在这里。"
+            yes, no = "本机聊聊", "跳过并忘记"
+        else:
+            line = f"约好啦，{item['day'][5:].replace('-', '/')} 17 点后，等你回来聊两句。"
+            yes, no = "", "取消约定"
+        w.care_text.setText(line)
+        w.care_yes.setText(yes)
+        w.care_yes.setVisible(bool(yes))
+        w.care_no.setText(no)
+        w.care.show()
+
+    def accept_checkin():
+        if checkin.offer:
+            checkin.confirm()
+        elif checkin.ready() and not shared:
+            # Switch channels before showing anything specific, including the question.
+            entering = not private
+            chat_window.private_btn.setChecked(True)
+            question = checkin.question()
+            if question:
+                if entering:
+                    chat_window.view.clear()
+                chat_window.append("pet", question + " 想说多少都可以。")
+        show_checkin()
+
+    def decline_checkin():
+        if checkin.item or checkin.failed:
+            checkin.forget()
+        else:
+            checkin.leave()
+        show_checkin()
 
     if supports_outfit:
+        chat_window.care_yes.clicked.connect(accept_checkin)
+        chat_window.care_no.clicked.connect(decline_checkin)
+        chat_window.details_btn.toggled.connect(show_checkin)
         chat_window.private_btn.show()
         chat_window.private_btn.toggled.connect(set_private)
 
     def chat_closed():
+        if checkin:
+            checkin.leave()
+            chat_window.care.hide()
         listening.clear()
         chat_window.private_btn.setChecked(False)
         end_sharing()
@@ -625,6 +687,25 @@ def _run(argv, app, log_file):
             chat_window.append("user", text)
         kind = follow_up = None
         disclosure = False
+        if from_window and checkin and not shared:
+            result = checkin.answer(text) if private else None
+            cancelled = checkin.incoming(text)
+            show_checkin()
+            if result or cancelled:
+                listening.clear()
+                line, action = result or (cancelled, "stop")
+                if action == "stop":
+                    reactions.stop()
+                else:
+                    reactions.start(action)
+                chat_window.append("pet", line)
+                return
+            disclosure = bool(checkin.offer)
+            if disclosure and (private or not ai_holder["provider"]):
+                listening.clear()
+                reactions.stop()
+                chat_window.append("pet", f"明天的{LABELS[checkin.offer['kind']]}，我给你加油！今晚也给自己留一点休息的时间吧。")
+                return
         if from_window and reactions:
             reactions.clear_pending()
         if text.strip().startswith("记一下") or NOTE_VIEW_RE.search(text):
@@ -651,7 +732,7 @@ def _run(argv, app, log_file):
                 response = listening.respond(text, evolution.journal if private or not ai_holder["provider"] else None)
                 kind = response.action or kind
                 line = response.line
-                disclosure = response.disclosure
+                disclosure = disclosure or response.disclosure
             else:
                 listening.clear()
             if kind == "stop":
@@ -859,6 +940,7 @@ def _run(argv, app, log_file):
         chat_window.load_history(save.get("chat_history", []) or [])
         if not ai_holder["provider"]:
             chat_window.append("pet", "我会握手、散步，也能帮你记事。试试“记一下 10分钟后 喝水”，到点我会提醒你。")
+        show_checkin()
         chat_window.showNormal()
         chat_window.activateWindow()
         chat_window.raise_()
@@ -1449,6 +1531,9 @@ def _run(argv, app, log_file):
     next_presence = 0.
     retry_after = 0.
 
+    if visits:
+        visits.checkin = checkin.welcome
+
     def sense_tick() -> None:
         nonlocal pending_focus, retry_after, next_presence
         now = time.monotonic()
@@ -1466,6 +1551,15 @@ def _run(argv, app, log_file):
                     aggregator.feed(kind, t)
             except queue.Empty:
                 pass
+        if checkin and (checkin.offer or checkin.item):
+            # Expire even while closed. Repaint only on a time boundary.
+            instant = checkin.clock()
+            hour = (instant.date(), instant.hour)
+            if getattr(sense_tick, "care_hour", None) != hour:
+                sense_tick.care_hour = hour
+                checkin.expire()
+                if chat_window.isVisible():
+                    show_checkin()
         if chat_window.isVisible() and supports_outfit:
             listening.expire()
             reactions.check_pending()
