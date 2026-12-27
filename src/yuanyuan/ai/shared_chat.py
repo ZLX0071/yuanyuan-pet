@@ -4,6 +4,8 @@ from queue import SimpleQueue
 from threading import Event
 from urllib.parse import urlsplit
 
+from ..life.listening import LISTEN_STYLE
+
 
 def destination(provider):
     if not provider:
@@ -39,7 +41,7 @@ class SharedChat:
         if not self.valid():
             return None
         prompt = (
-            "你是桌宠小狗缘缘，用一两句温柔、活泼的中文回答，先回应主人现在的话。"
+            LISTEN_STYLE + "你是桌宠小狗缘缘，用一两句温柔、活泼的中文回答，先回应主人现在的话。"
             "下面是主人允许你知道的相处片段。让偏好体现在语气和你想做的动作里。"
             "话题自然相关时才偶尔提一句，别反复提，不要逐条念。"
             "没有记录的细节、时间、地点和次数都不要编造。不把自己的偏好当成主人的喜好。"

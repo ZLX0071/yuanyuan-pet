@@ -4,14 +4,15 @@ from dataclasses import asdict, dataclass
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
 
-from .clothes import BODY, garment
+from .clothes import BODY, RUN_OFFSETS, garment
 
 RIG = "yuanyuan-silk"
 KEY = f"wardrobe.v1.{RIG}"
 HEAD = {"": "不戴", "bow": "缎带结", "daisy": "雏菊", "cap": "贝雷帽"}
 NECK = {"": "不戴", "scarf": "三角巾", "tie": "小领结", "bell": "铃铛"}
 DYES = {"berry": ("莓果", "#c04c59"), "lake": ("湖蓝", "#31789a"),
-        "pine": ("松绿", "#307966"), "grape": ("藤紫", "#9163aa")}
+        "pine": ("松绿", "#307966"), "grape": ("藤紫", "#9163aa"),
+        "honey": ("蜂蜜", "#c58533")}
 
 
 @dataclass(frozen=True)
@@ -44,7 +45,7 @@ LEFT = (76, 20, 82, 67, -17, False)
 RIGHT = (84, 20, 79, 67, 17, False)
 BOW = (96, 46, 92, 94, -14, False)
 NAP = (103, 62, 0, 0, -8, False)
-STAND = (113, 22, 102, 67, 0, True)
+STAND = (113, 22, 104, 72, 0, True)
 TURN = (96, 19, 91, 66, -8, False)
 POSES = {
     "bath": [SIT]*2,
@@ -61,13 +62,13 @@ POSES = {
     "pivot": [STAND, STAND, TURN, TURN, SIT],
     "play": [SIT]*2,
     "rise": [SIT, SIT, TURN, STAND, STAND],
-    "run": [(x, y, x-12, y+37, -3, True) for x, y in
-            [(112,30),(112,35),(111,36),(110,38),(110,38),(111,36),
-             (112,34),(112,32),(112,29),(112,27),(112,26),(112,28)]],
+    "run": [(x, y, x-9, y+40, -3, True) for x, y in
+            [(112,28),(112,34),(111,35),(110,36),(110,39),(111,34),
+             (112,33),(112,30),(112,27),(112,26),(112,25),(112,22)]],
     "settle": [SIT, LEFT, BOW, BOW, NAP],
     "shake": [LEFT, RIGHT, SIT],
     "sleep": [NAP],
-    "walk": [(113, y, 102, y+45, 0, True) for y in
+    "walk": [(113, y, 104, y+50, 0, True) for y in
              (22,23,24,23,22,21,22,23,24,23,22,21)],
 }
 
@@ -99,7 +100,16 @@ def decorate(pm, state, index, outfit):
     p.scale(pm.width()/161, pm.height()/127)
     color = QColor(DYES[outfit.dye][1])
     if outfit.body:
+        p.save()
+        if state == "run":
+            # Follow the back independently of the bobbing head. The last
+            # airborne frame has a particularly high waist and tucked belly.
+            back = (66, 72, 73, 74, 75, 72, 71, 70, 68, 66, 62, 59)[index]
+            p.translate(52, back)
+            p.scale(.95, .94)
+            p.translate(-52, -65 - RUN_OFFSETS[index])
         garment(p, outfit.body, QColor(DYES[outfit.fabric][1]), state, index, poses[index])
+        p.restore()
     fabric = QLinearGradient(0, -8, 0, 10)
     fabric.setColorAt(0, color.lighter(138))
     fabric.setColorAt(.44, color)
@@ -109,9 +119,9 @@ def decorate(pm, state, index, outfit):
     if outfit.neck and u:
         p.save()
         p.translate(u, v)
-        p.rotate(-29 if side else angle*.32)
+        p.rotate(-24 if side else angle*.32)
         if side:
-            p.scale(.84, .86)
+            p.scale(.72, .77)
         band = QPainterPath(QPointF(-18, -3))
         band.quadTo(0, 4, 18, -3)
         band.lineTo(17, 3)
@@ -144,7 +154,7 @@ def decorate(pm, state, index, outfit):
         p.setBrush(QColor("#ffdd97"))
         p.drawEllipse(QPointF(10, -2), 2.6, 2.6)
     elif outfit.head:
-        p.translate(-16, 4)
+        p.translate(-17, 1)
         p.rotate(-12)
         if outfit.head == "bow":
             ribbon(p, color)

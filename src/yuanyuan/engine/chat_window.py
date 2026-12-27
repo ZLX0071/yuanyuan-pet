@@ -5,7 +5,7 @@ from __future__ import annotations
 from PyQt6.QtCore import Qt, pyqtSignal
 from html import escape
 from PyQt6.QtGui import QIcon, QTextCursor
-from PyQt6.QtWidgets import (QFrame, QLabel, QSizePolicy, QHBoxLayout, QLineEdit, QPushButton, QTextEdit,
+from PyQt6.QtWidgets import (QFrame, QLabel, QSizePolicy, QHBoxLayout, QPushButton, QTextEdit,
                              QVBoxLayout, QWidget)
 
 from .journal_art import icon
@@ -26,6 +26,10 @@ RECALL_STYLE = """
 #sheet #recall QPushButton:focus {border:1px solid #bf8648;}
 #sheet #recall QTextEdit {border:0; padding:5px; font-size:13px; color:#2c5046;}
 #sheet #recall QTextEdit#notice {padding:0; background:transparent; color:#3b574e; font-size:12px;}
+#sheet #private {font-size:12px; color:#315b50; padding:5px 10px;}
+#sheet #private:checked {background:#315b50; color:white;}
+#sheet #noticeLine {color:#655749;font-size:12px;}
+#sheet QTextEdit#message:focus {border:1px solid #366859;}
 #sheet #quick QPushButton {padding:7px 9px;}
 #sheet #reactions QLabel {color:#705340; font-size:12px;}
 #sheet #reactions QPushButton {padding:4px 8px; border-radius:11px; font-size:12px; font-weight:600;}
@@ -55,6 +59,36 @@ class _Notice(QTextEdit):
             self.setPlainText(text)
 
 
+class MessageEdit(QTextEdit):
+    """Plain text only. Keep Enter to send, including the old line-edit API."""
+    returnPressed = pyqtSignal()
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAcceptRichText(False)
+        self.setTabChangesFocus(True)
+        self.setObjectName("message")
+        self.setFixedHeight(40)
+        self.document().setDocumentMargin(0)
+        self.document().documentLayout().documentSizeChanged.connect(self.fit)
+
+    def fit(self, size):
+        self.setFixedHeight(max(40, min(100, round(size.height()) + 20)))
+
+    def text(self):
+        return self.toPlainText()
+
+    def setText(self, text):
+        self.setPlainText(text)
+        self.moveCursor(QTextCursor.MoveOperation.End)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            self.returnPressed.emit()
+            return
+        super().keyPressEvent(event)
+
+
 class ChatWindow(QWidget):
     send_requested = pyqtSignal(str)
     share_requested = pyqtSignal(bool)
@@ -75,8 +109,8 @@ class ChatWindow(QWidget):
         self.view = QTextEdit(self)
         self.view.setReadOnly(True)
         self.view.setMinimumHeight(72)
-        self.edit = QLineEdit(self)
-        self.edit.setPlaceholderText("说点什么…（回车发送）")
+        self.edit = MessageEdit(self)
+        self.edit.setPlaceholderText("回车发送 · Shift + 回车换行")
         btn = QPushButton("发送")
         btn.setObjectName("primary")
         self.edit.setAccessibleName("消息")
@@ -92,8 +126,19 @@ class ChatWindow(QWidget):
         self.mode = QLabel()
         self.mode.setObjectName("mode")
         head.addWidget(title, 1)
+        self.private_btn = QPushButton("本机倾诉")
+        self.private_btn.setObjectName("private")
+        self.private_btn.setCheckable(True)
+        self.private_btn.setToolTip("只在本机回应，不发给模型，不写聊天历史。退出会清空本段对话。")
+        self.private_btn.hide()
         head.addWidget(self.mode)
+        head.addWidget(self.private_btn)
         root.addLayout(head)
+        self.notice_line = QLabel()
+        self.notice_line.setObjectName("noticeLine")
+        self.notice_line.setWordWrap(True)
+        self.notice_line.hide()
+        root.addWidget(self.notice_line)
         self._build_recall()
         root.addWidget(self.recall)
         self._build_reactions()
@@ -155,7 +200,7 @@ class ChatWindow(QWidget):
     def set_online(self, enabled: bool) -> None:
         self._online = enabled
         self._refresh_recall()
-        self.quick.setVisible(not enabled)
+        self.quick.setVisible(not enabled and not self.private_btn.isChecked())
         self.view.setPlaceholderText("今天想聊点什么？" if enabled else
                                      "试试下方的口令，或者输入“记一下 10分钟后 喝水”。")
 
@@ -238,7 +283,15 @@ class ChatWindow(QWidget):
         self.recall.show()
 
     def _refresh_recall(self):
-        available = bool(self._enabled and self._hint and self._online and self._destination)
+        private = self.private_btn.isChecked()
+        self.private_btn.setText("结束倾诉" if private else "本机倾诉")
+        self.quick.setVisible(not self._online and not private)
+        self.notice_line.setText("仅本机回应，不存聊天、不记事。结束或关窗清空。" if private else
+                                 "普通对话会发给 AI 并保存。聊私事可选「本机倾诉」。")
+        self.notice_line.setVisible(private or (self._online and not self._sharing and not self.details_btn.isChecked()))
+        self.mode.setVisible(not private)
+        self.details_btn.setVisible(not private)
+        available = bool(not private and self._enabled and self._hint and self._online and self._destination)
         sharing = available and self._sharing
         self.mode.setText("临时对话" if sharing else "AI 对话" if self._online else "本地模式")
         self.yesterday_btn.setEnabled(self._enabled)

@@ -41,6 +41,8 @@ from yuanyuan.engine.companion import CompanionPanel
 from yuanyuan.engine.animator import GESTURES, StateMachine
 from yuanyuan.engine.outfit import RIG, POSES, Outfit, decorate
 from yuanyuan.engine.wardrobe import Wardrobe
+from yuanyuan.engine.workshop import Workshop
+from yuanyuan.life.listening import Listening, LISTEN_STYLE
 from yuanyuan.engine.bowls import meal_frame
 from yuanyuan.engine.carry import carry_frame
 from yuanyuan.engine.visits import Visits
@@ -141,6 +143,7 @@ def _make_tray(app: QApplication, actions: dict, reminders: ReminderScheduler,
         menu.addAction("陪伴日记…").triggered.connect(actions["journal"])
     if "wardrobe" in actions:
         menu.addAction("缘缘的衣橱…").triggered.connect(actions["wardrobe"])
+        menu.addAction("社区工坊…").triggered.connect(actions["workshop"])
         menu.addAction("生活角…").triggered.connect(actions["corner"])
         gestures = menu.addMenu("日常动作")
         for key, label in GESTURES.items():
@@ -416,6 +419,7 @@ def _run(argv, app, log_file):
         for name, poses in POSES.items())
     outfit = Outfit.read(save) if supports_outfit else Outfit()
     wardrobe = None
+    workshop = None
     corner_dialog = None
     diary = None
 
@@ -478,6 +482,8 @@ def _run(argv, app, log_file):
 
     ai_lock = threading.Lock()
     shared = None
+    listening = Listening()
+    private = False
     reactions = None
     preview = None
     private_results = queue.Queue()
@@ -485,6 +491,7 @@ def _run(argv, app, log_file):
     def end_sharing():
         nonlocal shared
         if shared is not None:
+            listening.clear()
             reactions.stop()
             shared.cancel()
             chat_window.edit.clear()
@@ -501,7 +508,9 @@ def _run(argv, app, log_file):
         if shared and (reset or current != preview or not shared.valid()):
             end_sharing()
             reset = True
-        if reset and chat_window.isVisible():
+        if reset:
+            listening.clear()
+        if reset and chat_window.isVisible() and not private:
             chat_window.load_history(save.get("chat_history", []) or [])
             chat_window.append("pet", "回忆已收起。普通 AI 对话会保存到聊天历史。")
         preview = current
@@ -510,6 +519,8 @@ def _run(argv, app, log_file):
 
     def set_sharing(on):
         nonlocal shared
+        if private:
+            return
         if not on:
             refresh_recall(reset=True)
             return
@@ -520,13 +531,39 @@ def _run(argv, app, log_file):
         provider, _, enabled, hint = preview
         if enabled and hint and destination(provider) and chat_window.share_btn.isVisible():
             reactions.stop()
+            listening.clear()
             shared = SharedChat(provider, hint)
             threading.Thread(target=shared_worker, args=(shared,), daemon=True).start()
             chat_window.view.clear()
             chat_window.append("pet", "这次聊天里，我可以想起这段小事啦。想聊点什么？")
             refresh_recall()
 
+    def set_private(on):
+        nonlocal private, chat_epoch
+        chat_epoch += 1
+        end_sharing()
+        listening.clear()
+        reactions.stop()
+        private = on
+        refresh_recall()
+        chat_window.details_btn.setChecked(False)
+        chat_window.set_online(ai_holder["provider"] is not None)
+        chat_window.view.clear()
+        if on:
+            chat_window.append("pet", "我在。今天发生了什么？你可以慢慢说，也可以只让我陪一会儿。")
+        else:
+            chat_window.edit.clear()
+            if chat_window.isVisible():
+                chat_window.load_history(save.get("chat_history", []) or [])
+        chat_window.edit.setFocus()
+
+    if supports_outfit:
+        chat_window.private_btn.show()
+        chat_window.private_btn.toggled.connect(set_private)
+
     def chat_closed():
+        listening.clear()
+        chat_window.private_btn.setChecked(False)
         end_sharing()
         chat_window.view.clear()
 
@@ -555,7 +592,7 @@ def _run(argv, app, log_file):
                 f"心情 {evolution.mood:.0f}，亲密度 {evolution.intimacy:.0f}，"
                 f"你们已经陪伴 {evolution.day_count()} 天，连续陪伴 {evolution.streak} 天。"
                 "用一两句话回复，像狗狗一样说话，可以偶尔提到当前状态。"
-                + pet_memory.inject_block(save))
+                + LISTEN_STYLE + pet_memory.inject_block(save))
 
     def build_messages(user_text: str) -> list[dict]:
         history = save.get("chat_history", []) or []
@@ -587,9 +624,14 @@ def _run(argv, app, log_file):
         if chat_window.isVisible():  # P1-2：窗口开着走窗口
             chat_window.append("user", text)
         kind = follow_up = None
+        disclosure = False
         if from_window and reactions:
             reactions.clear_pending()
-        if text.strip().startswith("记一下"):
+        if text.strip().startswith("记一下") or NOTE_VIEW_RE.search(text):
+            listening.clear()
+        if from_window and private and (text.strip().startswith("记一下") or NOTE_VIEW_RE.search(text)):
+            msg = "倾诉中不会读写记事。需要记事时，请先结束倾诉。"
+        elif text.strip().startswith("记一下"):
             msg = local_note_reply(save, text)
         elif NOTE_VIEW_RE.search(text):
             notes = pending_notes(save)
@@ -604,9 +646,18 @@ def _run(argv, app, log_file):
             if msg is None and yesterday_ball_topic(text):
                 msg = local_reply(evolution.journal, "昨天玩球了吗？")
             kind = cue(text, evolution.journal)
+            line = ""
+            if not msg and kind not in ("stop", "bring", "paw"):
+                response = listening.respond(text, evolution.journal if private or not ai_holder["provider"] else None)
+                kind = response.action or kind
+                line = response.line
+                disclosure = response.disclosure
+            else:
+                listening.clear()
             if kind == "stop":
                 reactions.stop()
-                msg = offline_line(kind)
+                if not disclosure or private or not ai_holder["provider"]:
+                    msg = line or offline_line(kind)
             elif kind:
                 reactions.start(kind)
             elif shared and reactions.enabled and replay(text):
@@ -614,8 +665,13 @@ def _run(argv, app, log_file):
                 # choose an action. Model output is always display-only.
                 remembered = cue("昨天我们一起玩了什么？", evolution.journal)
                 follow_up = reactions.anticipate(remembered)
-            if kind and not ai_holder["provider"] and msg is None:
-                msg = offline_line(kind)
+            if (private or not ai_holder["provider"]) and msg is None:
+                if line:
+                    msg = line
+                elif kind:
+                    msg = offline_line(kind)
+                elif private:
+                    msg = "嗯，我在听。你最想让我听到的是哪部分？"
         else:
             msg = None
         if msg is not None:
@@ -623,6 +679,8 @@ def _run(argv, app, log_file):
                 chat_window.append("pet", msg)
             else:
                 bubble.show_text(msg, 20)
+            return
+        if private:
             return
         if from_window and shared:
             shared.pending.put((text, follow_up))
@@ -650,15 +708,15 @@ def _run(argv, app, log_file):
             return
         if not chat_window.isVisible():
             bubble.show_text("……", None)
-        threading.Thread(target=_chat_worker, args=(text, ai_holder["provider"], chat_epoch), daemon=True).start()
+        threading.Thread(target=_chat_worker, args=(text, ai_holder["provider"], chat_epoch, disclosure), daemon=True).start()
 
     chat_window.send_requested.connect(lambda text: send_chat(text, from_window=True))
 
-    def _chat_worker(text: str, provider: Provider, epoch: int) -> None:
+    def _chat_worker(text: str, provider: Provider, epoch: int, disclosure: bool) -> None:
         with ai_lock:
             try:
                 reply = _ai_chat(text, provider)
-                if provider is ai_holder["provider"] and _within_budget():
+                if not disclosure and provider is ai_holder["provider"] and _within_budget():
                     try:
                         note = extract_note(provider, text)
                     except AIError:
@@ -673,7 +731,7 @@ def _run(argv, app, log_file):
 
     def maybe_proactive(ev: str) -> None:
         """T4.5 主动搭话：特定感知事件低频触发，每日上限来自宠物包 personality.proactive"""
-        if shared or ai_holder["provider"] is None or silent["on"] or fullscreen["on"] or focus.on:
+        if private or shared or ai_holder["provider"] is None or silent["on"] or fullscreen["on"] or focus.on:
             return
         if in_dnd(dnd_holder["cfg"], datetime.datetime.now()):  # P0-3：免打扰时段不主动说话
             return
@@ -771,6 +829,8 @@ def _run(argv, app, log_file):
             chat_window.hide()
             if wardrobe is not None:
                 wardrobe.reject()
+            if workshop is not None:
+                workshop.reject()
             if corner_dialog is not None:
                 corner_dialog.reject()
             if diary is not None:
@@ -785,7 +845,9 @@ def _run(argv, app, log_file):
         print(f"[静默] {'开启：宠物隐藏，提醒暂停' if silent['on'] else '关闭'}", flush=True)
 
     def open_chat() -> None:
-        if chat_window.isVisible() and not chat_window.isMinimized():
+        if chat_window.isVisible():
+            if chat_window.isMinimized():
+                chat_window.showNormal()
             chat_window.raise_()
             chat_window.activateWindow()
             chat_window.edit.setFocus()
@@ -900,10 +962,22 @@ def _run(argv, app, log_file):
         panel.dress(outfit)
         window.update()
 
+    def open_workshop():
+        nonlocal workshop
+        if wardrobe is not None and wardrobe.isVisible():
+            wardrobe.reject()
+        if workshop is None or not workshop.isVisible():
+            workshop = Workshop(pack, outfit, wear, save)
+        workshop.showNormal()
+        workshop.raise_()
+        workshop.activateWindow()
+
     def open_wardrobe():
         nonlocal wardrobe
+        if workshop is not None and workshop.isVisible():
+            workshop.reject()
         if wardrobe is None or not wardrobe.isVisible():
-            wardrobe = Wardrobe(pack, outfit, wear)
+            wardrobe = Wardrobe(pack, outfit, wear, save=save)
         wardrobe.show()
         wardrobe.raise_()
         wardrobe.activateWindow()
@@ -966,9 +1040,10 @@ def _run(argv, app, log_file):
         actions.update(request=lambda kind: bubble.show_text(REQUESTS[kind], 9),
                        dismiss_request=dismiss_request)
         actions.update(journal=open_journal, stroke=remember_stroke)
-        actions.update(drink=drink, wardrobe=open_wardrobe, gesture=gesture, corner=open_corner)
+        actions.update(drink=drink, wardrobe=open_wardrobe, workshop=open_workshop, gesture=gesture, corner=open_corner)
         def other_busy():
             return (panel.isVisible() or bubble.isVisible()
+                    or (workshop is not None and workshop.isVisible())
                     or (wardrobe is not None and wardrobe.isVisible())
                     or (diary is not None and diary.isVisible())
                     or (corner_dialog is not None and corner_dialog.isVisible()))
@@ -1107,6 +1182,7 @@ def _run(argv, app, log_file):
         autostart_cmd = f'"{pythonw if pythonw.is_file() else sys.executable}" "{SOURCE_ROOT / "main.py"}"'
 
     def persist_settings() -> None:
+        listening.clear()
         refresh_recall(reset=shared is not None)
         chat_window.set_online(ai_holder["provider"] is not None)
         persist_reminders(focus_duration=focus.duration)
@@ -1391,6 +1467,7 @@ def _run(argv, app, log_file):
             except queue.Empty:
                 pass
         if chat_window.isVisible() and supports_outfit:
+            listening.expire()
             reactions.check_pending()
             state = (evolution.journal, datetime.date.today())
             if getattr(sense_tick, "last_journal", None) != state:

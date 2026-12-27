@@ -167,7 +167,7 @@ class CompanionPanel(AnchoredTool):
         self.buttons = {}
         self._feedback_until = 0.0
         self.supplies = {}
-        self.setFixedSize(376, 478 if "corner" in actions else 434)
+        self.setFixedSize(376, 518 if "workshop" in actions else 478 if "corner" in actions else 434)
         self.setStyleSheet("""
             QPushButton {background:#f4eee6; color:#503e36; border:0; border-radius:10px;
                          font-size:13px; font-weight:500; padding:0 5px;}
@@ -256,7 +256,12 @@ class CompanionPanel(AnchoredTool):
         for key, label in [('roam','自由活动'), ('chat','聊天'), ('notes','记事'), ('settings','设置')]:
             attach(tools, key, QPushButton(label), 30, True)
         if "wardrobe" in actions:
-            attach(tools, "wardrobe", QPushButton("衣橱"), 30, True)
+            if "workshop" in actions:
+                styles = row()
+                attach(styles, "wardrobe", QPushButton("皮肤衣橱"), 30)
+                attach(styles, "workshop", QPushButton("社区工坊"), 30)
+            else:
+                attach(tools, "wardrobe", QPushButton("衣橱"), 30, True)
         self.buttons["roam"].setCheckable(True)
         self.buttons["roam"].setVisible('walk' in window.pack.states)
         footer = row()

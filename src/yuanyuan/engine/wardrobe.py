@@ -2,25 +2,33 @@
 from dataclasses import replace
 import sqlite3
 
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import Qt, QTimer, QSize
 from PyQt6.QtGui import QColor, QIcon, QPixmap
 from PyQt6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPushButton,
-                             QVBoxLayout, QButtonGroup, QScrollArea, QWidget)
+                             QVBoxLayout, QButtonGroup, QScrollArea, QWidget,
+                             QComboBox, QToolButton, QSizePolicy)
 
+from .looks import FAVORITES, LOOKS, change_favorite, describe, favorites
 from .motion import CLIPS, GESTURES
 from .clothes import BODY
 from .outfit import HEAD, NECK, DYES, Outfit, decorate
 
 
 class Wardrobe(QDialog):
-    def __init__(self, pack, current, commit):
+    def __init__(self, pack, current, commit, save=None):
         super().__init__()
         self.pack, self.current, self.commit = pack, current, commit
+        self.store = save
         self.setWindowTitle("缘缘的衣橱")
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
         self.setStyleSheet("""
             QDialog {background:#fffcf6;}
             QLabel {color:#514339; font-size:13px;}
+            QComboBox {color:#514339; background:#faf5ed; border:1px solid #ebe4d9;
+                border-radius:10px; min-height:32px; padding:0 5px; font-size:13px;}
+            QComboBox:focus {border-color:#ad7542;}
+            QComboBox QAbstractItemView {color:#514339; background:#fffcf6;
+                selection-background-color:#376658; selection-color:white;}
             QLabel#title {font-size:21px; font-weight:bold;}
             QLabel#stage {background:qlineargradient(x1:0,y1:0,x2:0,y2:1,
                 stop:0 #edf4ec, stop:0.81 #e3eee5, stop:0.82 #d4e4d8, stop:1 #e2ebde);
@@ -106,6 +114,33 @@ class Wardrobe(QDialog):
                 self.pose_group.addButton(b)
                 self.poses[key] = b
         self.poses["front"].setChecked(True)
+        self.thumbnail = QPixmap(str(pack.states["idle"].frame_paths[0]))
+        self.looks = {}
+        heading = QLabel("精选套装")
+        heading.setObjectName("label")
+        options.addWidget(heading)
+        cards = row(options)
+        for key, (name, outfit, tint) in LOOKS.items():
+            card = QToolButton()
+            card.setObjectName("look_" + key)
+            card.setText(name)
+            card.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            card.setIcon(self.icon(outfit))
+            card.setIconSize(QSize(68, 54) if compact else QSize(90, 71))
+            card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            card.setCursor(Qt.CursorShape.PointingHandCursor)
+            card.setCheckable(True)
+            card.setAccessibleName("试穿套装 · " + name)
+            card.setToolTip(describe(outfit))
+            card.setStyleSheet("""
+                QToolButton {background:%s; color:#514339; font-size:13px;
+                    border:2px solid transparent; border-radius:12px; padding:3px 0;}
+                QToolButton:hover, QToolButton:focus {border-color:#ba8b55;}
+                QToolButton:checked {border-color:#397565; color:#244f40; font-weight:bold;}
+            """ % tint)
+            card.clicked.connect(lambda _, o=outfit: self.try_on(o))
+            cards.addWidget(card, 1)
+            self.looks[key] = card
         self.buttons = {}
         for slot, title, choices in [("body", "小衣服", BODY), ("fabric", "衣服配色", DYES),
                                      ("head", "头饰", HEAD), ("neck", "颈饰", NECK),
@@ -134,6 +169,34 @@ class Wardrobe(QDialog):
         hint = QLabel("等缘缘坐好，在桌宠脸上左右轻扫，试试摸摸她。")
         hint.setObjectName("hint")
         options.addWidget(hint)
+        if save is not None:
+            shelf = row(preview)
+            label = QLabel("本机收藏")
+            label.setObjectName("label")
+            shelf.addWidget(label)
+            shelf.addStretch()
+            self.favorite = button(shelf, "收藏这套", self.add_favorite)
+            self.favorite.setObjectName("favorite")
+            actions = row(preview)
+            self.collection = QComboBox()
+            self.collection.setAccessibleName("本机收藏列表")
+            self.collection.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            self.collection.setMinimumContentsLength(6)
+            self.collection.setIconSize(QSize(40, 32))
+            self.collection.currentIndexChanged.connect(self.selection_changed)
+            actions.addWidget(self.collection, 4)
+            self.recall = button(actions, "试穿", self.recall_favorite)
+            self.remove = button(actions, "删除", self.delete_favorite)
+            self.recall.setObjectName("recall")
+            self.remove.setObjectName("remove")
+            self.remove.setMinimumWidth(72)
+            self.load_error = False
+            try:
+                items = favorites(save.get(FAVORITES, []))
+            except (sqlite3.Error, OSError, ValueError):
+                self.load_error = True
+                items = []
+            self.populate(items)
         content.ensurePolished()
         if screen.height() < (710 if compact else 600) or content.minimumSizeHint().height() > screen.height()-200:
             scroll = QScrollArea()
@@ -141,6 +204,7 @@ class Wardrobe(QDialog):
             scroll.setFrameShape(QScrollArea.Shape.NoFrame)
             scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget {background:#fffcf6;}")
             scroll.setWidget(content)
+            scroll.setMinimumWidth(min(screen.width()-48, content.minimumSizeHint().width()+20))
             scroll.setFixedHeight(max(145, screen.height()-196))
             layout.addWidget(scroll)
         else:
@@ -158,6 +222,64 @@ class Wardrobe(QDialog):
         self.update_draft(current)
         self.adjustSize()
 
+    def icon(self, outfit):
+        image = decorate(self.thumbnail, "idle", 0, outfit)
+        return QIcon(image.scaledToHeight(144, Qt.TransformationMode.SmoothTransformation))
+
+    def try_on(self, outfit):
+        self.update_draft(outfit)
+        self.play("front")
+
+    def populate(self, items):
+        self.items = items
+        self.collection.clear()
+        for outfit in items:
+            name = next((name for name, look, _ in LOOKS.values() if look == outfit),
+                        describe(outfit).split(" · ")[0])
+            self.collection.addItem(self.icon(outfit), name)
+            self.collection.setItemData(self.collection.count()-1, describe(outfit), Qt.ItemDataRole.ToolTipRole)
+        if not items:
+            self.collection.addItem("读取失败" if self.load_error else "暂无收藏")
+        for widget in (self.collection, self.recall, self.remove):
+            widget.setEnabled(bool(items))
+        self.disarm()
+
+    def disarm(self):
+        self.remove.setText("删除")
+        self.pending = None
+
+    def selection_changed(self, index):
+        self.disarm()
+        self.collection.setToolTip(self.collection.currentData(Qt.ItemDataRole.ToolTipRole) or "")
+        if index >= 0 and hasattr(self, "status") and self.items:
+            self.status.setText("所选收藏 · " + self.collection.toolTip())
+
+    def add_favorite(self):
+        self.persist(self.draft, False)
+
+    def recall_favorite(self):
+        self.try_on(self.items[self.collection.currentIndex()])
+
+    def delete_favorite(self):
+        outfit = self.items[self.collection.currentIndex()]
+        if self.pending != outfit:
+            self.pending = outfit
+            self.remove.setText("确认删除")
+            self.status.setText("再点一次删除所选收藏，当前穿搭不变")
+            return
+        self.persist(outfit, True)
+
+    def persist(self, outfit, remove):
+        self.disarm()
+        try:
+            items = change_favorite(self.store, outfit, remove)
+        except (sqlite3.Error, OSError, ValueError):
+            self.status.setText("收藏未能更新，请检查本机存档后重试")
+            return
+        self.populate(items)
+        self.update_draft(self.draft)
+        self.status.setText("已删除收藏，当前穿搭不变" if remove else "已收藏到本机，取消试穿也会保留")
+
     def choose(self, slot, key):
         if self.frame[0] == "sleep" and slot in ("neck", "dye"):
             self.play("front")
@@ -165,6 +287,13 @@ class Wardrobe(QDialog):
 
     def update_draft(self, outfit):
         self.draft = outfit
+        for key, card in self.looks.items():
+            card.setChecked(LOOKS[key][1] == outfit)
+        if self.store is not None:
+            self.disarm()
+            saved = outfit in self.items
+            self.favorite.setEnabled(not saved and not self.load_error)
+            self.favorite.setText("已收藏" if saved else "收藏这套")
         for dye in DYES:
             self.buttons["fabric", dye].setEnabled(bool(outfit.body))
             self.buttons["dye", dye].setEnabled(bool(outfit.head or outfit.neck))
