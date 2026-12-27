@@ -92,6 +92,11 @@ INTERACTION_MENU = (("喂食", "feed"), ("摸摸头", "pet"), ("玩球", "play_b
                     ("握手", "shake"), ("洗澡", "bath"))
 
 
+def night_available(hour, idle_seconds, busy):
+    """Allow bedtime nudges only after a quiet interval away from controls."""
+    return 0 <= hour < 5 and idle_seconds >= 30 and not busy
+
+
 def _default_pack(packs: list[Path], ui: dict) -> Path | None:
     """首次升级缘缘时切换造型，之后保持上次的显式选择。"""
     available = {folder.name: folder for folder in packs}
@@ -1855,7 +1860,10 @@ def _run(argv, app, log_file):
                 bubble.show_text(f"（{entry['label']}～）", 6)
             print(f"[作息] → {entry['state']}", flush=True)
         # 深夜问候不覆盖安静陪伴、只做动作或隐私模式。
-        if now_dt.hour < 5 and not lines and not bubble.isVisible() and not blocked_speech():
+        if (night_available(now_dt.hour, time.monotonic() - sm._last_interaction,
+                            chat_window.isVisible() or panel.isVisible()
+                            or (supports_outfit and other_busy()))
+                and not lines and not bubble.isVisible() and not blocked_speech()):
             night_key = f"late_night_{now_dt.date().isoformat()}"
             if not save.get(night_key):
                 save.set(night_key, True)

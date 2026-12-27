@@ -24,6 +24,14 @@ from yuanyuan.engine.companion import CompanionPanel
 from yuanyuan.engine.pace_dialog import PaceDialog
 
 
+from yuanyuan.app import night_available
+
+for hour in range(24):
+    assert not night_available(hour, 29.99, False)
+    assert not night_available(hour, 300, True)
+    assert night_available(hour, 30, False) == (hour < 5)
+
+
 def rollover(folder):
     class Day(dt.date):
         stamp = dt.date(2028, 2, 28)
