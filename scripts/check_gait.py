@@ -13,6 +13,8 @@ from PyQt6.QtGui import QPixmap,QImage
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtTest import QTest
 from yuanyuan.engine.pet_window import PetWindow
+from yuanyuan.engine.gait import Gait, _CONTACTS
+from yuanyuan.engine.carry import carry_frame
 from yuanyuan.engine.animator import StateMachine
 from yuanyuan.content.pack_loader import load_pack
 
@@ -67,6 +69,13 @@ with patch('time.monotonic',lambda:now):
     pet.move(800-pet.width(),pet.y())
     step(2)
     assert pet._walk_dir==-1 and pet.gait.route[0][0]=='pivot'
+    if silk:
+        # Compare the complete rendered window across the mirror seam.
+        with patch("time.monotonic", return_value=pet.gait.route_time+.209):
+            before = pet.grab().toImage()
+        with patch("time.monotonic", return_value=pet.gait.route_time+.211):
+            after = pet.grab().toImage()
+        assert not before.isNull() and before == after
     step(22)
     assert pet.x()<800-pet.width()
     pet.sm.force("idle")
@@ -102,20 +111,96 @@ with patch('time.monotonic',lambda:now):
     QTest.mouseDClick(pet,Qt.MouseButton.LeftButton,pos=QPoint(48,40))
     assert sm.current=='walk'
     print('✓ 起步、累计距离、原地停步、调头、跟随目光、追球衔接、拖动打断、跑回窝、唤醒与双击')
-# Model-space contact check. Compare projected foot displacement with the inverse
-# of integer desktop travel at all presets and all three growth stages.
-for clip,stride in pet.gait.STRIDE.items():
-    worst=0
-    for scale in (.23,.28,.36):
-        for growth in (.85,.95,1.05):
-            width=round(484*scale*growth)
-            for facing in (-1,1):
-                pet.gait.phase=0
-                length=stride*width/484
-                for i in range(1,301):
-                    pet.gait.advance(facing,width,clip)
-                    phase=round(pet.gait.phase*count)/count
-                    residual=abs((i/length-phase+.5)%1-.5)*length
-                    worst=max(worst,residual)
-    print(clip, '最大相位取整偏差（逻辑点）',round(worst,3))
-    assert worst <= stride * round(484*.36*1.05) / 484 / count / 2 + 1e-6
+# Check actual sampled frames separately from the distance counter below.
+if silk:
+    gait = Gait(sm)
+    keys = {name: [pm.cacheKey() for pm in frames[name]] for name in ("walk", "run", "pivot")}
+
+    def pose(t, face=1, carrying=False):
+        pm, direction = gait.sample(t, face, carrying)
+        return pm.cacheKey(), direction, gait.offset_x
+
+    for clip in ("walk", "run"):
+        gait.switch("idle", "walk", 0, 1)
+        observed = []
+        for x in range(1, math.ceil(gait.STRIDE[clip])+1):
+            gait.advance(1, 484, clip)
+            key, face, offset = pose(1)
+            idx = keys[clip].index(key)
+            assert face == 1 and abs(offset) <= 10
+            if not observed or idx != observed[-1]:
+                observed.append(idx)
+        assert observed == list(range(2, 12)) + [0, 1, 2], observed
+        # A stationary change of speed must not cycle the legs or swap art.
+        gait.advance(74, 484, clip)
+        frozen = pose(1)
+        other = "run" if clip == "walk" else "walk"
+        gait.advance(0, 484, other)
+        assert pose(10) == frozen
+        gait.advance(-1, 115, other)
+        assert pose(10, -1)[:2] == (keys[other][2], -1)
+        assert math.isclose(gait.contact_phase, 484 / 115 / gait.STRIDE[other])
+
+    # Probe opaque pixels across the front paw. Measure actual travel of
+    # the planted paw between successive contact keys in desktop points.
+    for clip, distances in (("walk", (0, 10, 21)), ("run", (0, 39, 59))):
+        gait.switch("idle", "walk", 0, 1)
+        gait.advance(1, 484, clip)
+        planted = []
+        for i, distance in enumerate(distances, 2):
+            gait.phase = distance / gait.STRIDE[clip]
+            key, _, offset = pose(1)
+            assert key == keys[clip][i]
+            art = QImage(str(pack.states[clip].frame_paths[i]))
+            xs = [x for x in range(224, 400) if art.pixelColor(x, 364).alpha() > 100]
+            assert len(xs) > 30
+            planted.append((distance + offset + (min(xs)+max(xs))/2) * 115 / 484)
+        slip = max(planted) - min(planted)
+        print(clip, "前掌落地关键帧间漂移（115 点宽）", round(slip, 2))
+        assert slip < (2.1 if clip == "walk" else .5), planted
+
+    carried = [carry_frame(QPixmap(str(path)), "rise", i)
+               for i, path in enumerate(pack.states["rise"].frame_paths)]
+    for direction in (-1, 1):
+        gait.switch("idle", "walk", 0, direction)
+        gait.advance(direction, 115, "run")
+        gait.reverse(0, direction)
+        assert pose(.001)[:2] == (keys["pivot"][0], direction)
+        assert pose(.209) == pose(.211) == (keys["pivot"][4], 1, -12)
+        assert pose(.419)[:2] == (keys["pivot"][0], -direction)
+        assert pose(.421, -direction)[:2] == (keys["run"][2], -direction)
+        with patch.dict(sm.pixmaps, carry_rise=carried):
+            gait.reverse(1, direction)
+            assert pose(1.21, carrying=True)[0] == carried[0].cacheKey()
+        gait.switch("walk", "drag", 1.25, direction)
+        assert not gait.route
+    print("✓ 真实步态循环、走跑换脚、双向镜像接缝、衔球转身与中断")
+
+# Sample the actual rendered key at every preset and age. Quantisation
+# cannot exceed half of the longest interval between adjacent keys.
+for clip, stride in pet.gait.STRIDE.items():
+    indices = {pm.cacheKey(): i for i, pm in enumerate(frames[clip])}
+    positions = ([x for x, _ in _CONTACTS[clip]] if silk
+                 else [i * stride / count for i in range(count)])
+    longest = max(b-a for a, b in zip(positions, positions[1:] + [stride]))
+    worst = 0
+    for scale in (.23, .28, .36):
+        for growth in (.85, .95, 1.05):
+            width = round(484 * scale * growth)
+            for facing in (-1, 1):
+                pet.gait.switch("idle", "walk", 0, facing)
+                length = stride * width / 484
+                for i in range(1, 301):
+                    pet.gait.advance(facing, width, clip)
+                    pm, face = pet.gait.sample(1, facing)
+                    assert face == facing
+                    assert abs((i/length - pet.gait.phase + .5) % 1 - .5) < 1e-6
+                    idx = indices[pm.cacheKey()]
+                    phase = positions[(idx-2) % count if silk else idx] / stride
+                    residual = abs((i/length - phase + .5) % 1 - .5) * length
+                    assert residual <= longest * width / 484 / 2 + 1e-6
+                    worst = max(worst, residual)
+    print(clip, "最大采样偏差（逻辑点）", round(worst, 3))
+
+pet.hide()
+sm._decision_timer.stop()

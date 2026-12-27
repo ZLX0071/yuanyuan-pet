@@ -20,7 +20,7 @@ sprites = ROOT / "pets/yuanyuan-silk/sprites"
 fmt = QImage.Format.Format_ARGB32_Premultiplied
 
 
-def render(pm, state, index, t, mirror=False, expected=True):
+def render(pm, state, index, t, mirror=False, expected=True, stroke=0.):
     frame = QImage(pm.size(), fmt)
     frame.fill(0)
     frame.setColorSpace(pm.toImage().colorSpace())
@@ -32,7 +32,7 @@ def render(pm, state, index, t, mirror=False, expected=True):
         p.scale(-1, 1)
     transform = p.transform()
     try:
-        result = paint_portrait(p, pm, state, index, t)
+        result = paint_portrait(p, pm, state, index, t, stroke=stroke)
         assert result is expected, (state, index, t)
         assert p.transform() == transform
     finally:
@@ -49,7 +49,10 @@ def check(pm, state, index):
     b = render(pm, state, index, 2.)
     assert a != b and pm.cacheKey() == key
     assert render(pm, state, index, 0.) == a
-    for frame in (a, b):
+    left, right = (render(pm, state, index, 1.0, stroke=d) for d in (-1, 1))
+    assert (left == right) == (state == "sleep")
+    assert original == pm.toImage().convertToFormat(fmt)
+    for frame in (a, b, left, right):
         assert frame.copy(*feet) == original.copy(*feet), (state, index, w)
         for x in range(198, 299, 10):
             for y in range(222, 317, 6):
@@ -75,11 +78,26 @@ for state, count in (("idle", 8), ("pet", 7), ("sleep", 1)):
 
 raw = QPixmap(str(sprites / "idle/00.png"))
 # Track the dark nose independently from the fur, across a complete sway cycle.
-def nose(frame):
-    points = [(x, y) for y in range(124, 155) for x in range(231, 274)
+def nose(frame, offset=0):
+    points = [(x, y) for y in range(124, 155) for x in range(231+offset, 274+offset)
               if frame.pixelColor(x, y).lightness() < 90]
     return tuple(sum(axis)/len(points) for axis in zip(*points))
 
+
+# A nuzzle follows the hand, including on the idle frame at gesture end.
+left, neutral, right = [render(raw, "idle", 0, 1., stroke=d) for d in (-1, 0, 1)]
+assert nose(left, -7)[0] + 5 < nose(neutral)[0] < nose(right, 7)[0] - 5
+assert left.copy(204, 249, 76, 39) != right.copy(204, 249, 76, 39)
+assert left == render(raw, "idle", 0, 1., stroke=-5.)
+assert neutral == render(raw, "idle", 0, 1., stroke=float("nan"))
+assert right.mirrored(True, False) == render(raw, "idle", 0, 1., mirror=True, stroke=1.)
+# The same closed-eye drawing is reused in both timelines. Only the cheeks warm up.
+closed = QPixmap(str(sprites / "pet/02.png"))
+idle = render(closed, "idle", 2, 0.)
+pet = render(closed, "pet", 2, 0.)
+assert idle.copy(201, 124, 20, 9) == pet.copy(201, 124, 20, 9)
+assert pet.pixelColor(201, 146).green() < idle.pixelColor(201, 146).green() - 10
+print("✓ 抚摸方向、肩部联动、越界与异常力度、镜像、眯眼和脸颊暖色")
 
 centres = [nose(render(raw, "idle", 0, i/30)) for i in range(202)]
 for axis in zip(*centres):

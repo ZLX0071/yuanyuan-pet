@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QMenu, QPushButton, QWidget
 
 from ..content.models import PetPack
 from .animator import StateMachine
+from .body_motion import chase_progress, paint_body
 from .fetch import FetchBall
 from .gait import Gait
 from .physics import VerticalPhysics
@@ -37,6 +38,8 @@ class PetWindow(QWidget):
         self._step_remainder = 0.0
         self._t0 = self._last_tick = time.monotonic()
         self._touch_time = -math.inf
+        self._lean_start = -math.inf
+        self._lean_side = 0.
         self._screen_name = ""
 
         self.setWindowFlags(
@@ -108,6 +111,7 @@ class PetWindow(QWidget):
         self._last_tick = time.monotonic()
         self._home_x = None
         self._reset_stroke()
+        self._lean_start = -math.inf
         self.gait.switch(_old, _new, self._last_tick, self._walk_dir)
         self._first_step = self._last_tick + sum(r[-1] for r in self.gait.route)
         if self.isVisible():
@@ -272,11 +276,12 @@ class PetWindow(QWidget):
             floor = self._home_floor if self.corner and self.corner.trip else geo.bottom()+1
             dx, dy = self._home_x-self.x(), floor-self.y()-self.height()
             remaining = math.hypot(dx, dy)
-            stride = min(step, remaining)
+            fraction = min(1., step / remaining) if remaining else 1.
+            sx, sy = round(dx*fraction), round(dy*fraction)
             if self.gait.enabled:
-                self.gait.advance(stride, self.width(), "run")
+                self.gait.advance(math.hypot(sx, sy), self.width(), "run")
             if remaining > step:
-                self.move(self.x()+round(dx*step/remaining), self.y()+round(dy*step/remaining))
+                self.move(self.x()+sx, self.y()+sy)
                 return
             self.move(self._home_x, floor-self.height())
             self._home_x = None
@@ -289,6 +294,7 @@ class PetWindow(QWidget):
         if bounded != x:
             if self.gait.enabled:
                 self.gait.reverse(time.monotonic(), self._walk_dir)
+                self._first_step = self.gait.route_time + sum(r[-1] for r in self.gait.route)
             self._walk_dir *= -1
 
     def _tick(self) -> None:
@@ -313,9 +319,7 @@ class PetWindow(QWidget):
                 elapsed = self.ball.step(now)
                 progress = min(1., max(0., (elapsed-.22)/1.55))
                 if self.gait.enabled:
-                    progress = min(1., max(0., (elapsed-.31)/1.38))
-                    # Short acceleration and braking zones, near constant stride in between.
-                    progress = progress*progress*(3-2*progress)*.38 + progress*.62
+                    progress = chase_progress(elapsed)
                 reach = 167*self.width()/self.gait.WIDTH if self.gait.enabled else 0
                 x = self._runner_start + (self.ball.end-self._runner_start-self._walk_dir*reach)*progress
                 self._move_stride(self._bounded_x(round(x-self.width()/2), geo), floor, "run")
@@ -328,7 +332,12 @@ class PetWindow(QWidget):
                 speed = state.speed
                 if self.gait.enabled:
                     speed = self.width() * (1.65 if self._home_x is not None else .42)
-                    speed *= min(1., max(0., (now - self._first_step) / .18))
+                    u = min(1., max(0., (now - self._first_step) / .18))
+                    speed *= u*u*(3-2*u)
+                    if self._home_x is not None:
+                        remaining = math.hypot(self._home_x-self.x(),
+                                               floor-self.y()-self.height())
+                        speed *= min(1., math.sqrt((remaining+1)/(.42*self.width())))
                 self._walk(geo, speed, dt)
             else:
                 # Dock 变化、显示器拔出或分辨率改变后重新贴齐地面。
@@ -341,7 +350,8 @@ class PetWindow(QWidget):
             self.gait.look = self._look_until = 0.
         turning = self.gait.glance(self._look_target if now < self._look_until else 0., dt)
         active = (turning or falling or state.speed or self.gait.route or self._moved
-                  or self.sm.gesturing or now - self._touch_time < 0.8)
+                  or self.sm.gesturing or self.sm.current in ("play", "pet", "shake", "excited")
+                  or now - self._touch_time < 0.8)
         interval = 33 if active else (200 if self.sm.current == "sleep" else 125)
         if len(self.sm.pixmaps[self.sm.current]) > 1 and state.fps > 0:
             interval = min(interval, max(33, int(1000 / state.fps)))
@@ -391,16 +401,11 @@ class PetWindow(QWidget):
         painter.translate(cx, self.height())
         painter.rotate(tilt)
         painter.scale(face, scale)
+        if self.gait.enabled:
+            painter.translate(self.gait.offset_x * self.width()/self.gait.WIDTH, 0)
         layered = False
-        current = self.sm.current
-        if (self.sm.subtle_motion and current in ("idle", "sleep", "pet")
-                and not self.gait.route and not self.sm.gesturing):
-            # Look, carry and transition sprites have their own silhouettes.
-            key = pm.cacheKey()
-            for i, source in enumerate(self.sm.pixmaps[current]):
-                if source.cacheKey() == key:
-                    layered = paint_portrait(painter, pm, current, i, t)
-                    break
+        if self.sm.subtle_motion and not self.gait.route and self.pack.path.name == "yuanyuan-silk":
+            layered = self._paint_motion(painter, pm, t, now, face)
         if not layered:
             painter.drawPixmap(QPointF(-size.width() / 2, -size.height()), pm)
         painter.restore()
@@ -419,6 +424,35 @@ class PetWindow(QWidget):
             heart.cubicTo(-19, -4, -5, -13, 0, -5)
             heart.cubicTo(5, -13, 19, -4, 0, 8)
             painter.fillPath(heart, QColor("#ff7989"))
+
+    def _lean(self, now):
+        # Ease in after contact, then release before the seated clip ends.
+        u = (now-self._lean_start)/1.15
+        if not 0 < u < 1:
+            return 0.
+        return self._lean_side * math.sin(math.pi*math.sqrt(u))**2
+
+    def _paint_motion(self, painter, pm, t, now, face):
+        current = self.sm.current
+        if current == "walk":
+            return paint_body(painter, pm, self.gait.clip, self.gait.contact_phase)
+        # Match the actual frame, including a gesture played while nominally idle.
+        # Leave carry, glance and unrelated clips on their own rig.
+        poses = ("idle", "pet", "shake", "excited") if self.sm.gesturing else (current,)
+        for pose in poses:
+            if pose not in ("idle", "pet", "sleep", "shake", "play", "excited"):
+                continue
+            for i, source in enumerate(self.sm.pixmaps.get(pose, ())):
+                if source.cacheKey() != pm.cacheKey():
+                    continue
+                if pose in ("idle", "pet", "sleep"):
+                    return paint_portrait(painter, pm, pose, i, t, stroke=self._lean(now)*face)
+                if pose == "excited":
+                    return i == 0 and paint_body(painter, pm, "bow", t*2.6)
+                if pose == "shake":
+                    return i < 2 and paint_body(painter, pm, pose, t*1.8)
+                return paint_body(painter, pm, pose, t*.85)
+        return False
 
     def _paint_accents(self, p, t):
         """Lightweight, local effects above the sleeping muzzle and bath foam."""
@@ -484,6 +518,7 @@ class PetWindow(QWidget):
         if self._stroke_turns == 2:
             self._reset_stroke()
             if self.sm.play_gesture("nuzzle"):
+                self._lean_start, self._lean_side = now, side
                 if "stroke" in self.actions:
                     self.actions["stroke"]()
                 self._touch_time = now
@@ -562,6 +597,9 @@ class PetWindow(QWidget):
                     head = y < .62
             if head and "head_pat" in self.actions:
                 self.actions["head_pat"]()
+                if self.sm.current == "pet":
+                    self._lean_start = self._touch_time
+                    self._lean_side = max(-1., min(1., 4*(e.position().x()/self.width()-.5)))
             elif self.gait.enabled:
                 self._touch_time = -math.inf
                 self.sm.force("excited", 1.15)
