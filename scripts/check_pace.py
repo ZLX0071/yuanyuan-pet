@@ -3,6 +3,7 @@ import datetime as dt
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -92,6 +93,8 @@ def drive():
     pet._anim_timer.stop()
     visits = pet.corner.visits
     save = life.save
+    # Keep the automatic midnight greeting from occupying the test bubble.
+    save.set(f"late_night_{dt.date.today().isoformat()}", True)
     now = time.monotonic()
     assert pace.read_pace({pace.KEY: []}) == "normal"
     yesterday = dt.date.today() - dt.timedelta(days=1)
@@ -174,10 +177,18 @@ def drive():
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as tmp:
-        os.environ["YUANYUAN_PROFILE"] = tmp
+    # On Windows Qt holds the lock until process exit. The parent owns cleanup.
+    if os.environ.get("YY_PACE_CHILD") == "1" and os.environ.get("YUANYUAN_PROFILE"):
+        tmp = os.environ["YUANYUAN_PROFILE"]
         from yuanyuan import app
         rollover(Path(tmp))
         with patch.object(QApplication, "exec", staticmethod(drive)), patch.object(QSystemTrayIcon, "showMessage"), \
                 patch.object(app.ForegroundPoller, "is_fullscreen", return_value=False):
             assert app.main(["--smoke", "60", "--fast-life", "0"]) == 0
+    else:
+        with tempfile.TemporaryDirectory() as folder:
+            env = dict(os.environ, YUANYUAN_PROFILE=folder, YY_PACE_CHILD="1")
+            subprocess.run([sys.executable, __file__, *sys.argv[1:]], env=env,
+                           check=True, timeout=45)
+            logs = list((Path(folder) / "data/logs").glob("*.log"))
+            assert logs and all("Traceback" not in p.read_text(encoding="utf-8") for p in logs)
