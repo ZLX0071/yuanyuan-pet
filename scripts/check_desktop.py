@@ -74,6 +74,7 @@ class Desktop(unittest.TestCase):
         pet.sm = Mock(current="idle")
         pet.pack = Mock(states={"idle": Mock(speed=0)})
         pet.ball = Mock()
+        pet.corner = Mock(docked=True)
         with patch("yuanyuan.engine.pet_window.QGuiApplication") as gui:
             gui.screens.return_value = [surface]
             gui.primaryScreen.return_value = surface
@@ -85,6 +86,8 @@ class Desktop(unittest.TestCase):
             PetWindow.restore_position(pet)
             pet.move.assert_not_called()
             PetWindow.restore_position(pet, surface)
+            pet.corner.cancel_trip.assert_called_once_with()
+            self.assertFalse(pet.corner.docked)
             x, y = pet.move.call_args.args
             self.assertTrue(surface.availableGeometry().contains(QRect(x, y, 120, 100)))
             self.assertLess(abs(x + 60 + 960), 2)

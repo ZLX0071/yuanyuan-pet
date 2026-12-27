@@ -17,6 +17,7 @@ def exercise():
     from yuanyuan import app
     from yuanyuan.engine.companion import CompanionPanel
     from yuanyuan.engine.wardrobe import Wardrobe
+    from yuanyuan.engine.corner_dialog import CornerDialog
 
     def drive():
         qt = QApplication.instance()
@@ -31,6 +32,24 @@ def exercise():
         assert panel.buttons["wardrobe"].isVisible()
         if len(sys.argv) > 1:
             assert panel.grab().save(str(Path(sys.argv[1]) / "panel.png"))
+        def corner_dialog():
+            return next(w for w in qt.topLevelWidgets() if isinstance(w, CornerDialog) and w.isVisible())
+
+        panel.buttons["corner"].click()
+        QTest.qWait(60)
+        corner_dialog().buttons["mode", "pin"].click()
+        corner_dialog().apply.click()
+        assert pet.corner.isVisible()
+        menu["生活角…"].trigger()
+        assert corner_dialog().draft.mode == "pin"
+        pet.actions["toggle_silent"]()
+        assert not pet.isVisible() and not pet.corner.isVisible()
+        assert not any(isinstance(w, CornerDialog) and w.isVisible() for w in qt.topLevelWidgets())
+        pet.actions["toggle_silent"]()
+        pet._tick()
+        assert pet.corner.isVisible()
+        menu["打开陪伴面板"].trigger()
+        QTest.qWait(50)
         panel.buttons["wardrobe"].click()
         QTest.qWait(60)
 
@@ -66,7 +85,8 @@ def exercise():
         qt.aboutToQuit.emit()
         return 0
 
-    with patch.object(QApplication, "exec", staticmethod(drive)), patch.object(QSystemTrayIcon, "showMessage"):
+    with patch.object(QApplication, "exec", staticmethod(drive)), patch.object(QSystemTrayIcon, "showMessage"), \
+            patch.object(app.ForegroundPoller, "is_fullscreen", return_value=False):
         assert app.main(["--smoke", "60"]) == 0
     print("托盘、陪伴面板、试穿不影响桌面、应用、缩放和点播通过")
 

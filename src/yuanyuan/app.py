@@ -37,6 +37,8 @@ from yuanyuan.engine.companion import CompanionPanel
 from yuanyuan.engine.animator import GESTURES, StateMachine
 from yuanyuan.engine.outfit import RIG, POSES, Outfit, decorate
 from yuanyuan.engine.wardrobe import Wardrobe
+from yuanyuan.engine.corner import LivingCorner
+from yuanyuan.engine.corner_dialog import CornerDialog
 from yuanyuan.engine.notes_dialog import NotesDialog
 from yuanyuan.engine.reminder_dialog import ReminderDialog
 from yuanyuan.sense.recurrence import should_notify
@@ -128,6 +130,7 @@ def _make_tray(app: QApplication, actions: dict, reminders: ReminderScheduler,
     menu.addAction("打开陪伴面板").triggered.connect(lambda: actions["panel"]())
     if "wardrobe" in actions:
         menu.addAction("缘缘的衣橱…").triggered.connect(actions["wardrobe"])
+        menu.addAction("生活角…").triggered.connect(actions["corner"])
         gestures = menu.addMenu("日常动作")
         for key, label in GESTURES.items():
             gestures.addAction(label).triggered.connect(lambda _, k=key: actions["gesture"](k))
@@ -402,6 +405,7 @@ def _run(argv, app, log_file):
         for name, poses in POSES.items())
     outfit = Outfit.read(save) if supports_outfit else Outfit()
     wardrobe = None
+    corner_dialog = None
 
     def build_scaled(multiplier: float, look: Outfit) -> dict:
         result = {}
@@ -629,6 +633,8 @@ def _run(argv, app, log_file):
             chat_window.hide()
             if wardrobe is not None:
                 wardrobe.reject()
+            if corner_dialog is not None:
+                corner_dialog.reject()
             bubble.hide()
             panel.hide()
         else:
@@ -760,11 +766,23 @@ def _run(argv, app, log_file):
         elif window.gait.route or not sm.play_gesture(key):
             bubble.show_text("等我坐好再试试吧。", 2)
 
+    def open_corner():
+        nonlocal corner_dialog
+        if corner_dialog is None or not corner_dialog.isVisible():
+            corner_dialog = CornerDialog(window.corner, outfit)
+        corner_dialog.show()
+        corner_dialog.raise_()
+        corner_dialog.activateWindow()
+
     if supports_outfit:
-        actions.update(wardrobe=open_wardrobe, gesture=gesture)
+        actions.update(wardrobe=open_wardrobe, gesture=gesture, corner=open_corner)
     panel = CompanionPanel(window, evolution, actions, focus)
     if supports_outfit:
         panel.dress(outfit)
+        LivingCorner(window, save, lambda: fullscreen["on"], lambda: (
+            panel.isVisible() or bubble.isVisible() or chat_window.isVisible()
+            or (wardrobe is not None and wardrobe.isVisible())
+            or (corner_dialog is not None and corner_dialog.isVisible())))
     actions.update(panel=present, recall=recall, roam=set_roaming, walk=window.take_walk, home=window.return_home,
                    quit=app.quit)
     sense_cfg = dict(pack.sense_cfg or {})
@@ -1249,7 +1267,11 @@ def _run(argv, app, log_file):
                 sm.force(pack.startup_state or pack.default_state, 2.5)
         for entry in schedule.tick(now_dt):  # X1 作息还原
             duration = float(entry["duration_s"]) if entry.get("duration_s") else None
-            sm.force(str(entry["state"]), duration)
+            if (entry["state"] == "sleep" and duration is None and window.corner is not None
+                    and window.corner.ready() and sm.current in ("idle", "dozy")):
+                window.return_home("bedtime")
+            else:
+                sm.force(str(entry["state"]), duration)
             if entry.get("label") and not lines and not bubble.isVisible():
                 bubble.place_above(window.frameGeometry())
                 bubble.show_text(f"（{entry['label']}～）", 6)
@@ -1314,6 +1336,8 @@ def _run(argv, app, log_file):
         calendar_timer.stop()
         sense_timer.stop()
         panel.timer.stop()
+        if window.corner is not None:
+            window.corner.hide()
         sm._decision_timer.stop()
         tray.hide()
         try:

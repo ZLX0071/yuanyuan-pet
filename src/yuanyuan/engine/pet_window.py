@@ -71,6 +71,7 @@ class PetWindow(QWidget):
                                  "QPushButton:hover {background:#79301f;}")
         self.badge.hide()
         self.badge.clicked.connect(lambda: self.actions["recent"]())
+        self.corner = None
         self.ball = FetchBall()
         self.gait = Gait(sm)
         self.setMouseTracking(self.gait.enabled)
@@ -119,6 +120,9 @@ class PetWindow(QWidget):
 
     def hideEvent(self, event) -> None:
         self._anim_timer.stop()
+        if self.corner is not None:
+            self.corner.cancel_trip()
+            self.corner.hide()
         self._reset_stroke()
         if self.ball.isVisible() or self._home_x is not None:
             self.sm.force(self.pack.default_state)
@@ -148,6 +152,9 @@ class PetWindow(QWidget):
         """显式召回时停在指定屏幕，普通恢复只修正越界位置。"""
         if screen is not None:
             self._screen_name = screen.name()
+            if self.corner is not None:
+                self.corner.cancel_trip()
+                self.corner.docked = False
             self._home_x = None
             self.ball.hide()
             if self.pack.states[self.sm.current].speed:
@@ -176,33 +183,45 @@ class PetWindow(QWidget):
         if not enabled and self.pack.states[self.sm.current].speed:
             self.sm.force(self.pack.default_state)
 
-    def go_home(self) -> None:
+    def _destination(self, geo):
+        if self.corner is not None and self.corner.settings.mode != "off":
+            from .corner import placement
+            return placement(geo, self.width(), self.corner.settings.side)[1]
+        return self._bounded_x(geo.right() + 1 - self.width() - 24, geo)
+
+    def go_home(self, purpose="manual") -> None:
         if self._moved:
             return
         geo = self._current_geo()
         self._physics.mode = "rest"
-        self.move(self._bounded_x(geo.right() + 1 - self.width() - 24, geo),
-                  geo.bottom() + 1 - self.height())
-        self.sm.note_interaction()
+        self.move(self._destination(geo), geo.bottom() + 1 - self.height())
+        if purpose == "manual":
+            self.sm.note_interaction()
+        if self.corner is not None:
+            self.corner.arrive(purpose)
+            return
         self.sm.force("sleep" if "sleep" in self.pack.states else self.pack.default_state, 60)
 
-    def return_home(self):
+    def return_home(self, purpose="manual"):
         if not self.gait.enabled or self._moved:
-            self.go_home()
+            self.go_home(purpose)
             return
         geo = self._current_geo()
-        target = self._bounded_x(geo.right() + 1 - self.width() - 24, geo)
+        target = self._destination(geo)
         if abs(target - self.x()) < 8:
-            self.go_home()
+            self.go_home(purpose)
             return
         self.ball.hide()
         self._walk_dir = 1 if target > self.x() else -1
-        self.sm.note_interaction()
-        self.sm.force("walk", 3 + abs(target-self.x())/80)
-        self._home_x = target
+        if purpose == "manual":
+            self.sm.note_interaction()
+        if self.sm.force("walk", 3 + abs(target-self.x())/80):
+            self._home_x = target
+            if self.corner is not None and self.corner.settings.mode != "off":
+                self.corner.trip = purpose
 
-    def play_fetch(self):
-        if not self.isVisible() or "play" not in self.pack.states or not self.take_walk():
+    def play_fetch(self, toy_x=None):
+        if not self.isVisible() or "play" not in self.pack.states or not self.take_walk(automatic=toy_x is not None):
             return False
         self._physics.mode = "rest"
         geo = self._current_geo()
@@ -210,18 +229,26 @@ class PetWindow(QWidget):
         target = self._bounded_x(self.x() + distance * self._walk_dir, geo)
         if self.gait.enabled:
             self.ball.diameter = max(12,round(self.width()*74/self.gait.WIDTH))
-        self.ball.toss(geo, self.x() + self.width() // 2, target + self.width() // 2,
-                       self.height(), time.monotonic())
+        if toy_x is not None:
+            self.ball.diameter = round(self.width()*32/161)
+        self._runner_start = self.x() + self.width() // 2
+        self.ball.toss(geo, self._runner_start if toy_x is None else toy_x,
+                       target + self.width() // 2, self.height(), time.monotonic(),
+                       from_corner=toy_x is not None)
         return True
 
-    def take_walk(self) -> bool:
+    def take_walk(self, *, automatic=False) -> bool:
         state = next((name for name, st in self.pack.states.items() if st.speed), None)
         self._home_x = None
         self.ball.hide()
         if not state or self._moved:
             return False
         self._walk_dir = 1 if self.frameGeometry().center().x() < self._current_geo().center().x() else -1
-        self.sm.note_interaction()
+        if not automatic:
+            self.sm.note_interaction()
+        if self.corner is not None:
+            self.corner.trip = None
+            self.corner.chasing = False
         return self.sm.force(state, 10)
 
     def _move_stride(self, target, floor, clip):
@@ -241,7 +268,10 @@ class PetWindow(QWidget):
             if (self._home_x-bounded)*self._walk_dir <= 0:
                 self._move_stride(self._home_x, geo.bottom()+1, "run")
                 self._home_x = None
-                self.sm.force("sleep", 60)
+                if self.corner is not None and self.corner.trip:
+                    self.corner.arrive(self.corner.trip)
+                else:
+                    self.sm.force("sleep", 60)
                 return
         self._move_stride(bounded, geo.bottom()+1, "run" if self._home_x is not None else "walk")
         if bounded != x:
@@ -253,15 +283,18 @@ class PetWindow(QWidget):
         now = time.monotonic()
         dt = min(now - self._last_tick, 0.1)
         self._last_tick = now
+        geo = self._current_geo()
+        lift = self.corner.sync(geo) if self.corner is not None else 0
         state = self.pack.states[self.sm.current]
         falling = self._physics.mode == "falling"
         if self._press_pos is None:
-            geo = self._current_geo()
-            floor = geo.bottom() + 1
+            floor = geo.bottom() + 1 - lift
             if falling:
                 bottom = self._physics.update(self.y() + self.height(), float(floor))
                 self.move(self._bounded_x(self.x(), geo), round(bottom) - self.height())
             elif self.gait.transitioning(now):
+                if lift:
+                    self.move(self.x(), floor - self.height())
                 if self.ball.isVisible():
                     self.ball.step(now)
             elif self.ball.isVisible():
@@ -272,12 +305,12 @@ class PetWindow(QWidget):
                     # Short acceleration and braking zones, near constant stride in between.
                     progress = progress*progress*(3-2*progress)*.38 + progress*.62
                 reach = 167*self.width()/self.gait.WIDTH if self.gait.enabled else 0
-                x = self.ball.start + (self.ball.end-self.ball.start-self._walk_dir*reach)*progress
+                x = self._runner_start + (self.ball.end-self._runner_start-self._walk_dir*reach)*progress
                 self._move_stride(self._bounded_x(round(x-self.width()/2), geo), floor, "run")
                 if progress >= 1 or floor != self.ball.floor:
                     self.ball.hide()
                     self.sm.force("play", 3)
-                    if "caught" in self.actions:
+                    if "caught" in self.actions and not (self.corner is not None and self.corner.chasing):
                         QTimer.singleShot(510, self._celebrate_catch)
             elif state.speed:
                 speed = state.speed

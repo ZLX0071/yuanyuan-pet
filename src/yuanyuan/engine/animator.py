@@ -32,6 +32,7 @@ class StateMachine(QObject):
         )
         self._locked = False  # 拖拽中：只允许 drag_end
         self.roaming = True
+        self.idle_action = None
         self._last_auto = 0.0
         self.focus = None     # FocusTimer（M4.5 专注陪伴）：非 None 且 on 时不做自动决策
         self.gestures = available_gestures(pack, pixmaps)
@@ -152,6 +153,9 @@ class StateMachine(QObject):
             return  # 专注模式：安静陪坐，不做自动决策（点击/拖拽等事件不受限）
         if self._behavior_until is not None or not self._dwell_ok(now):
             return  # 最短停留期内不做自动决策
+        if (self.idle_action and self.current == "idle"
+                and self.idle_action(self._last_interaction, now - self._last_interaction)):
+            return
         for b in self.pack.behaviors:
             if b.trigger.type not in AUTO_TRIGGERS:
                 continue

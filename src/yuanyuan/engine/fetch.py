@@ -6,6 +6,8 @@ from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtGui import QColor, QPainter, QPen, QRadialGradient
 from PyQt6.QtWidgets import QWidget
 
+from .decor import draw_ball
+
 
 class FetchBall(QWidget):
     def __init__(self):
@@ -20,10 +22,14 @@ class FetchBall(QWidget):
         self.setFixedSize(26, 26)
         self.diameter = 26
         self.angle = 0
+        self.from_corner = False
 
-    def toss(self, screen, origin, target, height, now):
+    def toss(self, screen, origin, target, height, now, *, from_corner=False):
         self.start, self.end, self.floor, self.t0 = origin, target, screen.bottom()+1, now
-        self.height0 = height * .40
+        self.from_corner = from_corner
+        self.height0 = self.diameter*.25 if from_corner else height*.40
+        size = max(26, self.diameter+2)
+        self.setFixedSize(size, size)
         self.step(now)
         self.show()
 
@@ -38,14 +44,21 @@ class FetchBall(QWidget):
                 break
         distance = (self.end-self.start) * (1 - max(0., 1-elapsed/1.52)**2)
         self.angle = math.degrees(distance/12)
-        self.move(round(self.start+distance-13), round(self.floor-self.diameter-13+self.diameter/2-y))
+        radius = self.width()/2
+        self.move(round(self.start+distance-radius), round(self.floor-radius-self.diameter/2-y))
         self.update()
         return elapsed
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.translate(13,13)
+        p.translate(self.width()/2, self.height()/2)
+        if self.from_corner:
+            p.rotate(self.angle)
+            p.scale(self.diameter/32, self.diameter/32)
+            p.translate(-214, -76)
+            draw_ball(p)
+            return
         p.scale(self.diameter/26,self.diameter/26)
         p.translate(-13,-13)
         g = QRadialGradient(9, 7, 20)

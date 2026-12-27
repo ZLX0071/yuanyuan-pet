@@ -249,6 +249,8 @@ class CompanionPanel(AnchoredTool):
         self.buttons["roam"].setCheckable(True)
         self.buttons["roam"].setVisible('walk' in window.pack.states)
         footer = row()
+        if "corner" in actions:
+            attach(footer, "corner", QPushButton("生活角"), 25, True)
         for key, label in [('toggle_silent','暂时隐藏'), ('recent','提醒中心'), ('quit','退出桌宠')]:
             attach(footer, key, QPushButton(label), 25, True)
         self.buttons["recent"].hide()
