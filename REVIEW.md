@@ -476,3 +476,14 @@ unset YUANYUAN_AI_API_KEY YUANYUAN_AI_BASE_URL YUANYUAN_AI_MODEL YUANYUAN_AI_TRU
 - 最终验收代码 fe918bf。Mac 的 scripts/verify_mac.py 完成 28 组离屏、11 组 Cocoa、成品启动、异常退出恢复。另用隔离档案连续启动 Apple Silicon 成品两次，确认自定义饭盆、水碗和床位、水分、穿搭与退出标记。应用本体和 ZIP 解压副本通过 codesign 深度严格验签。仅本地签名，未做 Apple 公证。Mac ZIP SHA-256 为 25e2686e21b1dbe220b1fe2af7bca99c1f68c9dd3d7322c3ece465a88a5fba62。
 - [Windows CI](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52098359845) 对 fe918bf 完成 28 组离屏和 9 组原生检查。核对日志中两次生活角专项、EXE 重复启动召回、强制中断、重启恢复与正常退出。[Windows x64 附件](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52098359845/artifacts/17971931168) 共 57,078,316 字节，SHA-256 为 133a58e86cdabdd2d65561a1224ce877f3c25110563d2519b5aaa3678e08f5c6。未做发行商签名。
 - Windows 下载副本与上传记录 SHA-256 一致，ZIP 逐文件 CRC 完整，根目录存在 YuanyuanPet.exe。仅同步开发分支，未合并主分支或发布。
+
+## 2026-12-27 · 空碗、补给与主动求助
+
+从 981549b 更新到 0e5c3bb，保留旧包和养成存档。解压后在 Mac 打开缘缘桌宠.app，Windows 运行完整文件夹内的 YuanyuanPet.exe。右键奶油卷毛缘缘查看两只碗，也可以从「生活角」即时添粮、加水。
+
+- 原来的无限饭水改为每碗一份，首次升级装满。到达后重新检查需求，在同一事务中扣一份、更新数值与时间。中途拖走不扣，写入失败不改变状态。空碗有碎屑和水滴，桌面、进食尾帧、布置预览、缩略图和补给按钮均区分空满。添满立即生效，不影响家具草稿和手动奖励。
+- 先使用可用的饭水，缺少时才走到当前桌面下方中央求助。不会追踪全局鼠标或发送系统通知。点击缘缘回应，可单独关闭「空碗求助」。全局两小时限频，正常存档下跨重启有效。只读失败时仅保留本次运行的冷却。新增抬爪道谢、眯眼回味，支持自动回应、点播和试穿预览。
+- 同会话自查。子助手负责饭水事务和空碗绘制，主助手负责行为、界面、动画、整合与核验。check_supplies 覆盖旧档、损坏字段、手动互动独立、空碗跳过、回滚和重启。check_care 驱动真实 Qt 面板，覆盖寻人、拖动中断、开关、点按、只读失败重试、添满、取消布置、空满转换、饭后动作及重新打开数据库后的冷却。另测离屏 125%、150%、200% 缩放通过。check_gestures 验证八段点播、逐帧及中断。仅用临时档案和模拟时钟，演示由 Qt 窗口帧合成，快进了闲置等待。
+- Mac 完整执行 scripts/verify_mac.py，30 组离屏、12 组 Cocoa、成品启动、强制中断复原全部通过。附加测试覆盖缺水求助、求助中途进入专注和静默、只读时进程内限频。隔离档案预置空饭盆、满水碗和五分钟前的求助时间，连续启动 Apple Silicon 成品两次，核对库存、时间戳、家具位置、水分和穿搭保留，退出标记正常。应用与 ZIP 解压副本均通过 codesign 深度严格验签。仅本地签名，未做 Apple 公证。Mac ZIP SHA-256 为 53f5a6515f83d2e885abbccf560673f67c1da05e54bffb0b40686c5bbc725b78。
+- [Windows 原生 CI](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52102698318) 在 0e5c3bb 完成 30 组离屏、10 组原生检查。日志核对两轮照料流程、八段点播、EXE 重复启动召回、强制中断、重启与正常退出。[Windows x64 附件](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52102698318/artifacts/17973865780) 共 57,089,474 字节，SHA-256 为 f0f4d16d09ceb0c867b1ecb6e33ed6816909ff3877e2c97ab8a87c6949e78b0c。未做发行商签名。Windows 使用原生 CI，未覆盖真实混合缩放多屏、全屏应用与长时间自然衰减的人工观察。
+- 验收通过。Windows 分段下载遇到一次网络错误，自动重试后完整取得文件。校验与上传 SHA-256 一致，ZIP 逐项 CRC 通过，根目录存在 YuanyuanPet.exe。仅同步 codex/mac-daily，没有合并主分支或发布。
