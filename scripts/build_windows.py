@@ -96,6 +96,31 @@ def smoke(app, local):
 def main():
     if sys.platform != "win32" or struct.calcsize("P") != 8 or not __debug__:
         raise SystemExit("需要 Windows 64 位 Python，且不可关闭断言")
+    # The repository includes personal packs. Only freeze the isolated
+    # community snapshot. Its build script has no staging entry point.
+    producer = ROOT / "scripts/prepare_community.py"
+    if producer.is_file():
+        import hashlib
+        import json
+        dest = ROOT / "dist/YuanyuanPet"
+        if dest.exists():
+            raise SystemExit("请先移走已有 Windows 成品，以免覆盖")
+        (ROOT / "build").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
+            snap = Path(tmp) / "rc"
+            subprocess.run([PY, str(producer), str(snap)], cwd=ROOT, check=True)
+            subprocess.run([PY, "scripts/build_windows.py"], cwd=snap, check=True)
+            app = snap / "dist/YuanyuanPet"
+            pets = app / "_internal/pets"
+            actual = {p.relative_to(pets).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                      for p in pets.rglob("*") if p.is_file()}
+            if actual != json.loads((snap / "artwork.json").read_text(encoding="utf8")):
+                raise RuntimeError("成品素材与社区版清单不一致")
+            print("RC2 verified community artwork", len(actual), flush=True)
+            shutil.copyfile(snap / "artwork.json", app / "artwork.json")
+            dest.parent.mkdir(exist_ok=True)
+            shutil.move(app, dest)
+        return
     for check in OFFLINE:
         run(PY, f"scripts/check_{check}.py")
     for check in ("memory", "pace", "portrait", "rhythm", "panel", "checkin", "context", "looks", "workshop", "chat_actions", "shared_chat", "diary", "visits", "care", "dining", "corner", "fitting", "wardrobe", "gestures", "storage", "notes", "official_calendar", "platform"):
