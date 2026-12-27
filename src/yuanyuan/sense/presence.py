@@ -90,8 +90,8 @@ class QuietCompany:
     def active(self, now):
         return now < max(self.manual_until, self.auto_until)
 
-    def manual(self, on, now):
-        self.manual_until = now + 1800 if on else 0.
+    def manual(self, on, now, minutes=30):
+        self.manual_until = now + minutes * 60 if on else 0.
         self.auto_until = 0.
         self.start = None
 

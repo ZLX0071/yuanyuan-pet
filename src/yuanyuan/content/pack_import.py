@@ -1,17 +1,12 @@
-"""宠物包导入（T6.3）：zip → 安全解压 → 校验 → 安装到 pets/ 目录。
-
-安全边界（zip slip 防护）：
-- 拒绝绝对路径与含 ".." 的条目；
-- manifest 必须在 zip 内的某个子文件夹里（要求"选中文件夹压缩"的标准打包方式）；
-- 校验失败自动回滚（删除已解压内容）。
-"""
-
+"""只接收一个新包，先在隔离目录校验，再整体安装。"""
 from __future__ import annotations
 
-import os
+import json
+from pathlib import Path, PureWindowsPath
 import shutil
+import tempfile
+import unicodedata
 import zipfile
-from pathlib import Path
 
 from .pack_loader import load_pack
 
@@ -20,53 +15,59 @@ class ImportError_(Exception):
     """导入失败，消息直接展示给用户。"""
 
 
+def _key(text):
+    return unicodedata.normalize("NFC", text).casefold().strip()
+
+
+def _inspect(zf):
+    files = zf.infolist()
+    if len(files) > 4096 or sum(f.file_size for f in files) > 256 * 1024**2:
+        raise ImportError_("压缩包超过 4096 项或解压后超过 256 MB")
+    seen, roots, manifests = set(), set(), []
+    for f in files:
+        name = f.filename.removesuffix("/")
+        parts = name.split("/")
+        if (len(parts) > 20 or any(not p or p.endswith((" ", ".")) or PureWindowsPath(p).is_reserved()
+                or any(ord(c) < 32 or c in '<>:"/\\|?*' for c in p) for p in parts)):
+            raise ImportError_("压缩包内含不安全路径")
+        if _key(name) in seen:
+            raise ImportError_("压缩包内含重复路径")
+        seen.add(_key(name))
+        roots.add(parts[0])
+        if parts[-1] == "manifest.json":
+            manifests.append(parts)
+    if len(manifests) != 1 or len(manifests[0]) != 2 or len(roots) != 1:
+        raise ImportError_("请选择只有一个宠物文件夹，且文件夹内有 manifest.json 的压缩包")
+    return manifests[0][0]
+
+
 def import_pack_zip(zip_path: str | Path, pets_dir: Path) -> tuple[str, list[str]]:
-    """导入一个宠物包 zip。返回 (包显示名, warnings)。失败抛 ImportError_（人话）。"""
-    zip_path = Path(zip_path)
-    if not zip_path.is_file():
-        raise ImportError_("找不到要导入的 zip 文件")
-    pets_dir.mkdir(parents=True, exist_ok=True)
-
+    pets_dir = Path(pets_dir)
     try:
-        zf = zipfile.ZipFile(zip_path)
-    except zipfile.BadZipFile as e:
-        raise ImportError_("这不是一个合法的 zip 文件") from e
-
-    with zf:
-        names = zf.namelist()
-        for n in names:
-            p = Path(n)
-            if p.is_absolute() or ".." in p.parts:
-                raise ImportError_(f"zip 内含不安全路径（{n}），已拒绝导入")
-        # 双保险：解压目标逐条规范化，必须落在 pets/ 目录内（防不同盘符等边角）
-        pets_root = str(pets_dir.resolve())
-        for n in names:
-            resolved = str((pets_dir / n).resolve())
-            try:
-                if os.path.commonpath([pets_root, resolved]) != pets_root:
-                    raise ImportError_(f"zip 条目越界（{n}），已拒绝导入")
-            except ValueError as e:  # 不同盘符等
-                raise ImportError_(f"zip 条目越界（{n}），已拒绝导入") from e
-        manifests = [n for n in names if Path(n).name == "manifest.json"]
-        if not manifests:
-            raise ImportError_(
-                "zip 里没找到 manifest.json——请确认打包的是完整宠物包"
-                "（选中宠物包文件夹后压缩，保证 zip 里有一个文件夹）")
-        # 选最浅的 manifest 作为包根
-        top = min(manifests, key=lambda n: n.count("/"))
-        root_dir = top.split("/")[0]
-        if root_dir in ("", ".", ".."):
-            raise ImportError_("zip 结构不符合规范：manifest.json 应位于包文件夹内"
-                               "（选中文件夹压缩，而不是选中里面的文件）")
-        target = pets_dir / root_dir
-        if target.exists():
-            raise ImportError_(f"pets/ 里已经有「{root_dir}」了——请先删掉旧的，"
-                               "或把 zip 里的文件夹改个名字再导入")
-        zf.extractall(pets_dir)
-
-    try:
-        pack = load_pack(target)
-    except Exception:
-        shutil.rmtree(target, ignore_errors=True)  # 校验失败回滚
-        raise
-    return pack.name, pack.warnings
+        pets_dir.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(zip_path) as zf, tempfile.TemporaryDirectory(dir=pets_dir.parent) as tmp:
+            root = _inspect(zf)
+            target = pets_dir / root
+            if target.exists() or target.is_symlink():
+                raise ImportError_(f"已经有「{root}」了，请选择新宠物包")
+            for f in zf.infolist():
+                if f.is_dir():
+                    continue
+                file = Path(tmp) / f.filename
+                file.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(f) as src, file.open("xb") as dest:
+                    shutil.copyfileobj(src, dest)
+            folder = Path(tmp) / root
+            pack = load_pack(folder)
+            for existing in pets_dir.glob("*/manifest.json"):
+                try:
+                    name = json.loads(existing.read_text(encoding="utf8"))["meta"]["name"]
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if isinstance(name, str) and _key(name) == _key(pack.name):
+                    raise ImportError_("已有同名宠物。为保护聊天和养成记录，请先修改新包的 meta.name")
+            folder.rename(target)
+            return pack.name, pack.warnings
+    except (OSError, zipfile.BadZipFile, RuntimeError, ValueError, TypeError, KeyError,
+            AttributeError, OverflowError, EOFError) as exc:
+        raise ImportError_("无法读取或安装宠物包，请检查压缩文件、清单和可用空间") from exc

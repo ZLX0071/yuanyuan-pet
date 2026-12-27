@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import datetime
+import math
+import re
 
 DEFAULT_SCHEDULE = {
     "enabled": False,
@@ -26,20 +28,36 @@ class ScheduleEngine:
         self.reload()
 
     def reload(self) -> None:
-        cfg = self.save.get("schedule") or {}
-        merged = {**DEFAULT_SCHEDULE, **cfg}
-        self.enabled = bool(merged.get("enabled", False))
-        # 过滤引用了未定义状态的条目（宠物包换了不至于崩）
-        self.entries = [dict(e) for e in merged.get("entries", [])
-                        if e.get("time") and e.get("state") in self.pack_states]
-        fired = self.save.get("schedule_fired") or {}
-        # 以已存档的天数为基准；首次 tick 时若与真实日期不符会自动重置
-        self._day = fired.get("day") or datetime.date.today().isoformat()
-        self._fired: set[str] = set(fired.get("keys", [])) if fired.get("day") == self._day else set()
-
-    def _mark(self, key: str) -> None:
-        self._fired.add(key)
-        self.save.set("schedule_fired", {"day": self._day, "keys": sorted(self._fired)})
+        cfg = self.save.get("schedule")
+        if not isinstance(cfg, dict):
+            cfg = {}
+        self.enabled = cfg.get("enabled") is True
+        self.entries = []
+        raw = cfg.get("entries", DEFAULT_SCHEDULE["entries"] if self.enabled else [])
+        for item in raw if isinstance(raw, list) else ():
+            if not isinstance(item, dict):
+                continue
+            stamp, state = item.get("time"), item.get("state")
+            if (not isinstance(stamp, str) or not re.fullmatch(r"(?:[01]?[0-9]|2[0-3]):[0-5][0-9]", stamp)
+                    or not isinstance(state, str) or state == "drag" or state not in self.pack_states):
+                continue
+            duration = item.get("duration_s")
+            if duration is not None:
+                try:
+                    duration = float(duration)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if not math.isfinite(duration) or duration <= 0:
+                    continue
+            label = item.get("label", "")
+            self.entries.append(dict(time=stamp.zfill(5), state=state, duration_s=duration,
+                                     label=label if isinstance(label, str) else ""))
+        fired = self.save.get("schedule_fired")
+        if not isinstance(fired, dict):
+            fired = {}
+        self._day = fired.get("day")
+        keys = fired.get("keys")
+        self._fired = {k for k in keys if isinstance(k, str)} if isinstance(keys, list) else set()
 
     def tick(self, now: datetime.datetime) -> list[dict]:
         """由高频定时器调用；返回当前这一分钟应当触发的条目（每条每天一次）。"""
@@ -51,9 +69,15 @@ class ScheduleEngine:
             self._fired = set()
         minute = now.strftime("%H:%M")
         out = []
+        pending = set()
         for e in self.entries:
             key = f"{e['time']}|{e['state']}|{e.get('label', '')}"
-            if e["time"] == minute and key not in self._fired:
-                self._mark(key)
+            if e["time"] == minute and key not in self._fired and key not in pending:
+                pending.add(key)
                 out.append(e)
+        if pending:
+            # Publish all entries in this minute together. A failed write can retry.
+            marked = self._fired | pending
+            self.save.set("schedule_fired", {"day": day, "keys": sorted(marked)})
+            self._fired = marked
         return out

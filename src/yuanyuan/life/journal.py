@@ -21,6 +21,14 @@ DAILY_CAP = 3
 MAX_COUNT = 9999
 
 
+def recent_week(data, today):
+    """Seven local dates including today, with gaps kept and paused recall off."""
+    if not data["enabled"]:
+        return {}
+    dates = ((today - timedelta(days=i)).isoformat() for i in range(6, -1, -1))
+    return {day: data["days"].get(day, {}).copy() for day in dates}
+
+
 def _today():
     return date.today()
 

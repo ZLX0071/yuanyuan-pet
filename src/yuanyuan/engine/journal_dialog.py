@@ -1,14 +1,15 @@
 """A local, day-by-day view of interactions. No chat or sensor data."""
+from collections import Counter
 from datetime import date, timedelta
 import sqlite3
 
-from PyQt6.QtCore import Qt, QTimer, QElapsedTimer, pyqtSignal
-from PyQt6.QtGui import QPainter, QPixmap
+from PyQt6.QtCore import Qt, QTimer, QElapsedTimer, QSize, pyqtSignal
+from PyQt6.QtGui import QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import (QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel,
-                             QPushButton, QScrollArea, QVBoxLayout, QWidget)
+                             QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
-from ..life.journal import LABELS, WINDOW
-from ..life.moments import album, LIMIT, SCENES, scene_for
+from ..life.journal import LABELS, RETENTION, WINDOW, recent_week
+from ..life.moments import album_from_snapshot, LIMIT, SCENES, scene_for
 from .journal_art import icon
 from .motion import greeting
 from .portrait import paint_portrait
@@ -23,9 +24,9 @@ CATEGORIES = {
     "照料": ("feed", "drink", "bath", "food_refill", "water_refill"), "专注": ("focus_done",),
 }
 STORIES = {
-    "pet": ("你摸摸我的头，我眯起眼睛。", "今天也有你温柔的摸摸。"),
+    "pet": ("你摸摸我的头，我眯起眼睛。", "你的手落在我头上，暖暖的。"),
     "stroke": ("你的手在我脸颊上轻轻扫过。", "蹭蹭你的手，心里暖乎乎的。"),
-    "shake": ("你伸出手，我也把爪爪交给你。", "今天我们又有了握手的小默契。"),
+    "shake": ("你伸出手，我也把爪爪交给你。", "手心碰爪心，刚刚好。"),
     "play_ball": ("我们一起玩了球，我的尾巴都摇起来了。", "小球一抛，我就想跑向你。"),
     "feed": ("你来喂我吃饭啦。", "碗里有好吃的，是你喂我的。"),
     "drink": ("你给我喂了水，咕嘟咕嘟。", "喝了一口你喂的水，真舒服。"),
@@ -45,6 +46,14 @@ QFrame#hero { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #25494b,stop
 QFrame#hero QLabel { color:#eef9eb; }
 QFrame#hero QLabel#name { color:#ffe0a2; font-size:18px; font-weight:650; }
 QFrame#card { background:#fffefa; border:1px solid #ede3d5; border-radius:15px; }
+QLabel#expiry { color:#914521; font-size:12px; }
+QLabel#section { color:#31594d; font-size:14px; font-weight:600; padding-top:3px; }
+QPushButton#saved { background:#faeac6; color:#774816; }
+QPushButton#saved:hover { background:#f5db9d; }
+QToolButton { background:#f1f5e9; border:2px solid transparent; border-radius:10px; color:#31594d; font-size:12px; }
+QToolButton:hover { background:#e1edd6; }
+QToolButton:focus { border:2px solid #ce9550; }
+QToolButton:disabled { background:#f8f6f1; color:#867c6f; }
 QFrame#confirm { background:#f8e6d9; border-radius:11px; }
 QPushButton { background:#f1ebdf; color:#574539; border-radius:9px; font-size:13px; padding:7px 12px; }
 QPushButton:hover { background:#e6ddca; }
@@ -83,6 +92,25 @@ def picture(kind, size):
     widget.setPixmap(icon(kind, size))
     widget.setFixedSize(size, size)
     return widget
+
+
+def day_icon(kind):
+    if kind == "focus_done":
+        return "focus"
+    if kind == "stroke":
+        return "pet"
+    return kind if kind in TEMPER else "care"
+
+
+def expiry_hint(day, today, pinned, enabled):
+    left = RETENTION - (today - day).days
+    if left <= 0:
+        return "原日记已过期，只留日期和小事类型。"
+    if left > 7:
+        return ""
+    when = "明天" if left == 1 else f"{left} 天后"
+    action = "珍藏仍保留。" if pinned else ("点「珍藏」可留下。" if enabled else "")
+    return f"日记{when}到期。" + action
 
 
 def habit(journal):
@@ -186,7 +214,8 @@ class JournalDialog(QDialog):
         self.message = label("", "day", True)
         self.message.hide()
         box.addWidget(self.message)
-        self.info = label("日记保留 90 天。珍藏会长期保留日期和小事类型，仅在本机，随存档备份。", "muted", True)
+        self.info = label("", "muted", True)
+        self.explain(False)
         box.addWidget(self.info)
         bottom = QHBoxLayout()
         self.clear = button("清空日记", lambda: self.ask(None), "link")
@@ -222,10 +251,14 @@ class JournalDialog(QDialog):
         super().keyPressEvent(event)
 
     def explain(self, checked):
-        if checked:
+        if checked and self.filter == "纪念册":
+            self.info.setText("回顾列出近 7 天次数最多的三类活动。精选收录近 90 天每种小事最早的一天和相伴里程碑。每天可珍藏一件。删除整日或清空时，对应珍藏也会删除，已有备份不变。")
+        elif checked:
             self.info.setText("近 14 天至少跨两天互动三次才会形成偏好。轻抚也算摸摸，每类每天最多计三次，最近的分量更大。近 42 天至少 4 天有同类互动，每天共一票。稳定后影响表情和语气，近期偏好不明显时也影响来访。每天首次熟悉互动能多恢复一点低落的心情。删除后会重新判断，不改变亲密度或已有备份。")
+        elif self.filter == "纪念册":
+            self.info.setText("珍藏只存日期和小事类型，随本机存档备份。")
         else:
-            self.info.setText("日记保留 90 天。珍藏会长期保留日期和小事类型，仅在本机，随存档备份。")
+            self.info.setText("日记保留 90 天。珍藏只存日期和类型，随本机存档备份。")
 
     def current_snapshot(self):
         return (self.life.journal, date.today(), self.machine.manner if self.machine else None,
@@ -233,10 +266,12 @@ class JournalDialog(QDialog):
 
     def check_new(self):
         if self.snapshot != self.current_snapshot():
+            self.message.hide()
             self.refresh(keep=True)
 
     def select(self, title):
         self.filter = title
+        self.explain(self.details.isChecked())
         self.message.hide()
         self.refresh()
 
@@ -258,10 +293,19 @@ class JournalDialog(QDialog):
             self.report("记忆已暂停，待办的心情回访也已取消。")
         self.refresh(keep=True)
 
+    def stale(self):
+        if self.life.journal.data != self.displayed:
+            self.refresh(keep=True)
+            self.report("日记有变化，请看过更新后再选一次。")
+            return True
+        return False
+
     def save_moment(self, day):
         journal = self.life.journal
         if day in journal.pins:
             self.ask(day, unpin=True)
+            return
+        if self.stale():
             return
         try:
             if not journal.pin(day, True):
@@ -274,22 +318,32 @@ class JournalDialog(QDialog):
         self.report("已收入纪念册，长期保留日期和小事类型。")
 
     def ask(self, day, unpin=False):
+        if self.stale():
+            return
         self.unpin = unpin
-        self.confirm_snapshot = self.life.journal.data
+        self.confirm_snapshot = self.displayed
         self.pending = day
         what = "全部日记、珍藏、习惯和心情回访" if day is None else day + " 的整篇日记、珍藏和当天约好的心情回访"
         self.question.setText("删除" + what + "？此操作无法撤销。")
         if unpin:
-            suffix = "日记仍在，精选小事可能继续显示。" if day in self.life.journal.days else "原日记已过期，移除后无法恢复。"
+            if day in self.confirm_snapshot["days"]:
+                deadline = date.fromisoformat(day) + timedelta(days=RETENTION)
+                suffix = f"原日记仍在，{deadline.month} 月 {deadline.day} 日到期。"
+            else:
+                suffix = "原日记已过期，移除后无法恢复。"
             self.question.setText(f"移除 {day} 的珍藏？{suffix}")
         self.remove.setText("移除" if unpin else "删除")
         self.message.hide()
+        self.info.hide()
+        self.details.setEnabled(False)
         self.confirm.show()
         self.cancel.setFocus()
 
     def cancel_delete(self):
         self.pending = None
         self.confirm.hide()
+        self.details.setEnabled(True)
+        self.info.show()
 
     def delete(self):
         if not self.confirm.isVisible():
@@ -314,6 +368,62 @@ class JournalDialog(QDialog):
         self.refresh(keep=True)
         self.report("已移除珍藏。" if self.unpin else
                     "日记、珍藏和习惯已清空。" if day is None else "这一天已删除，习惯已重新计算。")
+
+    def show_day(self, day):
+        self.filters["全部"].click()
+        if day not in self.cards:
+            self.report("这一天的日记已经移除。")
+            return
+        card = self.cards[day].parentWidget()
+        card.setStyleSheet("QFrame#card { background:#fff6df; border:1px solid #d3ae68; }")
+        self.scroll.verticalScrollBar().setValue(card.y())
+
+    def add_week(self, cards, week):
+        totals = Counter()
+        for row in week.values():
+            totals.update(row)
+        card = QFrame()
+        card.setObjectName("card")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(12, 11, 12, 12)
+        layout.setSpacing(6)
+        title = QHBoxLayout()
+        active = sum(bool(row) for row in week.values())
+        title.addWidget(label(f"近 7 天  ·  {active} 天有记录", "story"))
+        title.addStretch()
+        if active:
+            title.addWidget(label("点图案看当天", "muted"))
+        layout.addLayout(title)
+        if totals:
+            summary = "  ·  ".join(f"{LABELS[k]} {n} 次" for k, n in totals.most_common(3))
+        else:
+            summary = "这几天还没有新日记。"
+        layout.addWidget(label(summary, "muted", True))
+        strip = QHBoxLayout()
+        strip.setSpacing(5)
+        layout.addLayout(strip)
+        newest = next(reversed(week))
+        for day, counts in week.items():
+            stamp = date.fromisoformat(day)
+            tile = QToolButton()
+            tile.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            tile.setFixedHeight(57)
+            tile.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            tile.setIconSize(QSize(27, 27))
+            tile.setText("今天" if day == newest else "周" + "一二三四五六日"[stamp.weekday()])
+            tile.setEnabled(bool(counts))
+            if counts:
+                tile.setIcon(QIcon(icon(day_icon(max(counts, key=counts.get)), 27)))
+                tile.setCursor(Qt.CursorShape.PointingHandCursor)
+                tile.clicked.connect(lambda _, d=day: self.show_day(d))
+                note = "，".join(f"{LABELS[k]} {n} 次" for k, n in counts.items())
+            else:
+                note = "没有记录"
+            tile.setToolTip(f"{day}  {note}")
+            tile.setAccessibleName(tile.toolTip())
+            strip.addWidget(tile, 1)
+            self.week_buttons[day] = tile
+        cards.addWidget(card)
 
     def add_manner(self, cards):
         card = QFrame()
@@ -406,16 +516,20 @@ class JournalDialog(QDialog):
         cards.setSpacing(9)
         self.cards = {}
         data = journal.data
+        self.displayed = data
+        self.week_buttons = {}
         days, replies = data['days'], data['replies']
         self.pin_buttons = {}
-        pins = journal.pins
+        pins = data.get("pins", {})
         self.clear.setEnabled(bool(days or pins))
         book = self.filter == "纪念册"
-        moments = album(journal) if book else {}
+        moments = album_from_snapshot(data) if book else {}
         if book:
-            self.name.setText(f"有你的 {len(days)} 天  ·  珍藏 {len(pins)}/{LIMIT}" if journal.enabled else "记忆已暂停")
-            self.description.setText("近 90 天里，每种小事选最早的一天，也记下相伴的里程碑。问我「我们的纪念册」就能回味。" if journal.enabled else "可以翻看和移除珍藏，恢复记忆后再一起回味。")
+            self.name.setText(f"自动精选 {len(moments)-len(pins)}  ·  珍藏 {len(pins)}/{LIMIT}" if journal.enabled else "记忆已暂停")
+            self.description.setText("精选随近 90 天的日记更新。珍藏会保留到你移除它或删除对应日记时。" if journal.enabled else "仍可翻看旧记录和移除珍藏。恢复记忆后才会显示近 7 天回顾。")
             self.avatar.setPixmap(icon("book", 60))
+            if journal.enabled and moments:
+                self.add_week(cards, recent_week(data, today))
         if (self.machine and not (self.machine.focus and self.machine.focus.on)
                 and self.filter == "全部" and journal.enabled
                 and self.machine.subtle_motion and "greet" in self.machine.gestures):
@@ -423,9 +537,14 @@ class JournalDialog(QDialog):
         variants = {}
         order = (sorted(pins, reverse=True) + sorted(moments.keys() - pins.keys(), reverse=True)
                  if book else sorted(days, reverse=True))
+        shown_groups = set()
         for day in order:
             stamp = date.fromisoformat(day)
             if book:
+                section = "长期珍藏" if day in pins else "自动精选"
+                if section not in shown_groups:
+                    cards.addWidget(label(section, "section"))
+                    shown_groups.add(section)
                 scene, milestone = moments[day]
                 kind, title, story = SCENES[scene]
             else:
@@ -433,13 +552,13 @@ class JournalDialog(QDialog):
                 if not counts:
                     continue
                 major = max(counts, key=counts.get)
-                kind = "focus" if major == "focus_done" else "pet" if major == "stroke" else major
+                kind = day_icon(major)
             card = QFrame()
             card.setObjectName("card")
             row = QHBoxLayout(card)
             row.setContentsMargins(13, 11, 10, 12)
             row.setSpacing(12)
-            row.addWidget(picture(kind if kind in (*TEMPER, "focus") else "care", 40))
+            row.addWidget(picture(kind, 40))
             body = QVBoxLayout()
             body.setSpacing(5)
             heading = QHBoxLayout()
@@ -448,7 +567,8 @@ class JournalDialog(QDialog):
             heading.addWidget(label(day if book else f"{tag}   {stamp.month} 月 {stamp.day} 日", "day"))
             heading.addStretch()
             if (book or self.filter == "全部") and (journal.enabled or day in pins):
-                pin = button("★ 已珍藏" if day in pins else "珍藏", lambda _, d=day: self.save_moment(d))
+                pin = button("★ 已珍藏" if day in pins else "珍藏", lambda _, d=day: self.save_moment(d),
+                             "saved" if day in pins else "")
                 moment = (pins.get(day) or data.get("growth", {}).get(day)
                           or scene_for(days[day], day in replies))
                 caption = SCENES[moment][1]
@@ -476,6 +596,10 @@ class JournalDialog(QDialog):
                 if replies.get(day) and self.filter in ("全部", "互动"):
                     summary.append(f"其中回应邀请 {replies[day]} 次")
                 body.addWidget(label("  ·  ".join(summary), "muted", True))
+            if book or self.filter == "全部":
+                hint = expiry_hint(stamp, today, day in pins, journal.enabled)
+                if hint:
+                    body.addWidget(label(hint, "muted" if day in pins else "expiry", True))
             row.addLayout(body, 1)
             cards.addWidget(card)
         self.count.setText(f"{len(self.cards)} 件" if book else f"{len(self.cards)} 天")

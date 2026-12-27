@@ -46,14 +46,19 @@ def _check(conn):
         raise InvalidArchive("数据库校验失败")
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='kv' AND type='table'").fetchone():
         raise InvalidArchive("不是缘缘存档")
-    if [c[1] for c in conn.execute("PRAGMA table_info(kv)")] != ["key", "value"]:
+    # 包括旧版在内，试写和更新都依赖 key 是唯一的主键列。
+    columns = [(row[1], row[2].upper(), row[5]) for row in conn.execute("PRAGMA table_info(kv)")]
+    if columns != [("key", "TEXT", 1), ("value", "TEXT", 0)]:
         raise InvalidArchive("存档结构不兼容")
     for key, value in conn.execute("SELECT key, value FROM kv"):
         try:
             if not isinstance(key, str) or not isinstance(value, str):
                 raise ValueError
-            json.loads(value)
-        except (ValueError, RecursionError) as exc:
+            data = json.loads(value)
+            if key == "streak":
+                # 与 Evolution._init_companionship 一致，在替换前发现无法载入的天数。
+                int(data or 1)
+        except (ValueError, TypeError, OverflowError, RecursionError) as exc:
             raise InvalidArchive("存档数据不完整") from exc
 
 

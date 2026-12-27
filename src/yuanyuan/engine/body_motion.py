@@ -8,10 +8,26 @@ from .departure import launch
 from .portrait import _blend, _mask
 
 
+_CHASE_DELAY, _CHASE_TIME, _RAMP = .31, 1.38, .18
+
+
+def chase_transfer(elapsed):
+    """Signed acceleration of the chase, normalized to its peak.
+
+    Front-load the launch, then rock back onto the haunches to brake.
+    Cruising and stationary poses have no residual lean.
+    """
+    u = (elapsed - _CHASE_DELAY) / _CHASE_TIME
+    x = min(u, 1-u) / _RAMP
+    if not 0 < x < 1:
+        return 0.
+    return (1 if u < .5 else -1) * 4*x*(1-x)
+
+
 def chase_progress(elapsed):
     """Trapezoidal velocity, with rounded acceleration and a soft catch."""
-    u = max(0., min(1., (elapsed - .31) / 1.38))
-    ramp = .18
+    u = max(0., min(1., (elapsed - _CHASE_DELAY) / _CHASE_TIME))
+    ramp = _RAMP
 
     def start(fraction):
         x = fraction / ramp
@@ -24,7 +40,7 @@ def chase_progress(elapsed):
     return (u-ramp/2)/(1-ramp)
 
 
-def paint_body(painter, pm, pose, phase, contact_offset=0., departure=None):
+def paint_body(painter, pm, pose, phase, contact_offset=0., departure=None, *, transfer=0.):
     """Composite the dressed sprite above the contact line, before mirroring."""
     if pose not in ("walk", "run", "shake", "play", "bow") or pm.isNull():
         return False
@@ -90,6 +106,10 @@ def paint_body(painter, pm, pose, phase, contact_offset=0., departure=None):
         light.end()
         # The contact correction belongs at the foot. Let the chest travel
         # over that support instead of lurching sideways at each plant.
+        # Move the centre of mass relative to the planted paws. Use the
+        # existing correction pass so a shoulder and its shirt travel together.
+        if running:
+            contact_offset -= 7*transfer
         if abs(contact_offset) > .1:
             spine = QImage(w, h, frame.format())
             spine.fill(0)

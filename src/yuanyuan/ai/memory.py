@@ -2,7 +2,7 @@
 
 策略：chat_history 超过阈值（20 条）→ 把最旧一段（10 条）摘要为 ≤5 条事实
 → 存 memory_facts（上限 30 条，FIFO）→ 系统提示词注入最近 8 条。
-摘要失败（无 AI/网络错）静默跳过，滚动窗口照常截断（不阻塞聊天）。
+摘要失败时保留原文以便重试，聊天窗口最多保留 40 条。
 """
 
 from __future__ import annotations
@@ -19,8 +19,29 @@ _SUMMARY_SYS = (
 )
 
 
-def summarize_segment(provider, segment: list[dict]) -> list[str]:
-    """把一段对话摘要为事实列表；任何失败返回 []（fail-open）。"""
+ENABLED = "ai_summary.v1"
+
+
+def history_rows(save):
+    raw = save.get("chat_history")
+    if not isinstance(raw, list):
+        return []
+    return [{"role": m["role"], "content": m["content"]} for m in raw
+            if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+            and isinstance(m.get("content"), str)]
+
+
+def facts_saved(save):
+    raw = save.get("memory_facts")
+    return [f for f in raw if isinstance(f, str)] if isinstance(raw, list) else []
+
+
+def snapshot(save):
+    return save.get(ENABLED, True) is True, facts_saved(save), history_rows(save)
+
+
+def summarize_segment(provider, segment: list[dict]) -> list[str] | None:
+    """把一段对话摘要为事实列表；失败时保留原文，区别于成功返回空摘要。"""
     convo = "\n".join(f"{m['role']}: {m['content']}" for m in segment)
     try:
         reply, _ = provider.chat([
@@ -28,37 +49,39 @@ def summarize_segment(provider, segment: list[dict]) -> list[str]:
             {"role": "user", "content": convo[:4000]},
         ])
     except Exception:
-        return []
+        return None
     import json
     import re
+    if not isinstance(reply, str):
+        return None
     m = re.search(r"\[.*\]", reply, re.S)
     if not m:
-        return []
+        return None
     try:
         facts = json.loads(m.group(0))
-    except json.JSONDecodeError:
-        return []
+    except (ValueError, RecursionError):
+        return None
     return [str(f)[:60] for f in facts if isinstance(f, (str, int, float)) and str(f).strip()][:5]
 
 
 def maintain(save, provider) -> list[str]:
-    """聊天后调用：必要时摘要溢出段。返回本次新增的事实（可为空）。"""
-    history = save.get("chat_history", []) or []
-    if len(history) < HISTORY_THRESHOLD or provider is None:
+    enabled, facts, history = snapshot(save)
+    if not enabled or len(history) < HISTORY_THRESHOLD or provider is None:
         return []
-    segment, kept = history[:SEGMENT], history[SEGMENT:]
-    new_facts = summarize_segment(provider, segment)
-    save.set("chat_history", kept)
+    new_facts = summarize_segment(provider, history[:SEGMENT])
+    if new_facts is None:
+        return []
+    changes = {"chat_history": history[SEGMENT:]}
     if new_facts:
-        facts = (save.get("memory_facts", []) or []) + new_facts
-        save.set("memory_facts", facts[-MAX_FACTS:])
-        print(f"[记忆] 记住了 {len(new_facts)} 件事", flush=True)
+        changes["memory_facts"] = (facts + new_facts)[-MAX_FACTS:]
+    save.set_many(changes)
     return new_facts
 
 
 def inject_block(save) -> str:
-    """系统提示词注入块：'她记得的事'。"""
-    facts = (save.get("memory_facts", []) or [])[-INJECT_TOP:]
+    if save.get(ENABLED, True) is not True:
+        return ""
+    facts = facts_saved(save)[-INJECT_TOP:]
     if not facts:
         return ""
     lines = "\n".join(f"- {f}" for f in facts)

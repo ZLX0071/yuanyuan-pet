@@ -71,6 +71,26 @@ def main() -> int:
         eng4 = ScheduleEngine(save, STATES)
         fired4 = eng4.tick(datetime.datetime.combine(datetime.date(2099, 1, 4), datetime.time(12, 0)))
         check(len(fired4) == 1 and fired4[0]["state"] == "eat", "午饭正常触发")
+        save.set("schedule_fired", {"keys": [[]]})
+        save.set("schedule", ["invalid"])
+        eng4.reload()
+        check(not eng4.enabled, "错误作息结构可启动")
+        good = {"time": "8:00", "state": "idle"}
+        save.set("schedule", {"enabled": True, "entries": [3, {"state": []},
+            dict(good, duration_s="NaN"), dict(good, duration_s={}), good, good,
+            dict(good, state="sleep")]})
+        eng4.reload()
+        when = datetime.datetime(2099, 1, 5, 8)
+        save._conn.execute("PRAGMA query_only=ON")
+        import sqlite3
+        try:
+            eng4.tick(when)
+        except sqlite3.OperationalError:
+            pass
+        else:
+            raise AssertionError("只读库写入应失败")
+        save._conn.execute("PRAGMA query_only=OFF")
+        check(len(eng4.tick(when)) == 2 and not eng4.tick(when), "同分钟多项写入失败可重试、忽略坏数据并去重")
         save.close()
 
     failed = [msg for ok, msg in results if not ok]

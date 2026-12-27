@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from yuanyuan.life.save import Save
+from yuanyuan.life.save import InvalidArchive, Save
 
 
 class StorageTests(unittest.TestCase):
@@ -122,6 +122,62 @@ os._exit(27)
             Save.restore(self.path, backup)
         self.assertEqual(self.path.read_bytes(), old)
 
+    def test_invalid_archive_never_replaces_current_file(self):
+        from yuanyuan.engine.storage_dialog import open_save
+        backup = self.folder / "备份" / self.path.name
+        backup.parent.mkdir()
+        original = b"damaged original" * 100
+        self.path.write_bytes(original)
+        schema = "key TEXT PRIMARY KEY, value TEXT"
+        for name, columns, rows in (
+            ("缺少主键", "key TEXT, value TEXT", [("notes", "[]")]),
+            ("重复键", "key TEXT, value TEXT", [("notes", "[]"), ("notes", "[1]")]),
+            ("复合主键", "key TEXT, value TEXT, PRIMARY KEY(key, value)", [("notes", "[]")]),
+            ("列类型错误", "key TEXT PRIMARY KEY, value BLOB", [("notes", "[]")]),
+            ("连续天数异常", schema, [("streak", '"invalid"')]),
+            ("连续天数溢出", schema, [("streak", "1e999")]),
+        ):
+            with self.subTest(case=name):
+                backup.unlink(missing_ok=True)
+                with closing(sqlite3.connect(backup)) as conn, conn:
+                    conn.execute(f"CREATE TABLE kv ({columns})")
+                    conn.executemany("INSERT INTO kv VALUES (?, ?)", rows)
+                before = backup.read_bytes()
+                with self.assertRaises(InvalidArchive):
+                    Save.restore(self.path, backup)
+                self.assertEqual(self.path.read_bytes(), original)
+                self.assertFalse(list(self.folder.glob("*.corrupt-*")))
+                with self.assertRaises(InvalidArchive):
+                    with closing(open_save(backup, smoke=True)):
+                        pass
+                self.assertEqual(backup.read_bytes(), before)
+
+    def test_restore_needs_saved_progress(self):
+        backup = self.folder / "备份" / self.path.name
+        backup.parent.mkdir()
+        original = b"damaged original" * 100
+        self.path.write_bytes(original)
+        for fields in ({}, {"session_open": True, "storage_checked_ns": 123}):
+            with self.subTest(fields=fields):
+                with closing(Save(backup)) as db:
+                    db.set_many(fields)
+                with self.assertRaises(InvalidArchive):
+                    Save.restore(self.path, backup)
+                self.assertEqual(self.path.read_bytes(), original)
+
+    def test_legacy_restore_without_metadata(self):
+        self.path.write_bytes(b"damaged original" * 100)
+        backup = self.folder / "旧版" / self.path.name
+        backup.parent.mkdir()
+        with closing(sqlite3.connect(backup)) as conn, conn:
+            conn.execute("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)")
+            conn.executemany("INSERT INTO kv VALUES (?, ?)", [("streak", '"12"'), ("extension", "42")])
+        Save.restore(self.path, backup)
+        with closing(Save(self.path, recover=False)) as db:
+            db.probe()
+            self.assertEqual(db.get("streak"), "12")
+            self.assertEqual(db.get("extension"), 42)
+
     def test_locked(self):
         with closing(Save(self.path)) as db, closing(sqlite3.connect(self.path)) as other:
             db.set("safe", 2)
@@ -136,7 +192,6 @@ os._exit(27)
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
         from yuanyuan.engine.storage_dialog import StorageDialog, space_warning, open_save
-        from yuanyuan.life.save import InvalidArchive
         app = QApplication.instance() or QApplication([])
         with patch("shutil.disk_usage", return_value=SimpleNamespace(free=1024)):
             self.assertIn("空间", space_warning(self.folder))
@@ -170,6 +225,14 @@ os._exit(27)
             dialog.restore.click()
             self.assertEqual(self.path.read_bytes(), b"invalid" * 300)
             ask.return_value = QMessageBox.StandardButton.Yes
+            good = backup.read_bytes()
+            with closing(sqlite3.connect(backup)) as conn, conn:
+                conn.execute("INSERT INTO kv VALUES ('streak', '[1]')")
+            dialog.restore.click()
+            self.assertIn("原存档未替换", dialog.status.text())
+            self.assertEqual(self.path.read_bytes(), b"invalid" * 300)
+            self.assertFalse(dialog.result())
+            backup.write_bytes(good)
             dialog.restore.click()
             self.assertTrue(dialog.result())
         with closing(open_save(self.path, smoke=True)) as db:

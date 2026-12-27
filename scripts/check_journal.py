@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from yuanyuan.life.journal import Journal, KEY, LABELS
+from yuanyuan.life.journal import Journal, KEY, LABELS, recent_week
 from yuanyuan.life.save import Save
 
 TODAY = date(2028, 3, 1)
@@ -80,6 +80,27 @@ def check(path, clock):
         db.set(KEY, {"days": days})
         return Journal(db)
 
+    # 本机回顾按自然日取七格，跨月闰日、缺页、过期和暂停都不补写。
+    week_seed = {day(i): {"shake": i+1} for i in (0, 1, 5, 6, 7, 89, 90)}
+    diary = load(week_seed)
+    week = recent_week(diary.data, TODAY)
+    assert list(week) == [day(i) for i in range(6, -1, -1)]
+    assert week["2028-02-29"] == {"shake": 2} and not week[day(2)]
+    assert sum(row.get("shake", 0) for row in week.values()) == 16
+    week[day(0)].clear()
+    assert diary.days[day(0)] == {"shake": 1}
+    assert db.get(KEY) == {"days": week_seed}
+    assert day(89) in diary.days and day(90) not in diary.days
+    assert diary.pin(day(89), True) and not diary.pin(day(90), True)
+    clock.return_value = TODAY + timedelta(days=1)
+    assert day(6) not in recent_week(diary.data, clock.return_value)
+    assert day(89) not in diary.days and diary.pins == {day(89): "shake"}
+    assert diary.set_enabled(False) and recent_week(diary.data, clock.return_value) == {}
+    assert diary.set_enabled(True) and diary.forget(day(1))
+    assert recent_week(Journal(db).data, clock.return_value)[day(1)] == {}
+    assert diary.clear() and not any(recent_week(diary.data, clock.return_value).values())
+    clock.return_value = TODAY
+    print("通过：七日回顾的自然日、闰日、缺页、暂停、单日删除、清空与 90 天珍藏边界")
     assert load({day(1): {"pet": 900}}).preference is None
     assert load({day(1): {"play_ball": 1}, day(0): {"play_ball": 1}}).preference is None
     assert load({day(0): {"shake": 1}, day(13): {"shake": 2}}).preference == "shake"

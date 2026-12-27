@@ -306,6 +306,8 @@ class CompanionPanel(AnchoredTool):
         if "workshop" in actions:
             attach(tools, "workshop", QPushButton("社区工坊"), 34)
         options = row(column)
+        if "pace" in actions:
+            attach(options, "pace", QPushButton("相处方式"), 34, True)
         for key, label in [("settings", "设置"), ("toggle_silent", "暂时隐藏"), ("quit", "退出桌宠")]:
             attach(options, key, QPushButton(label), 34, True)
 

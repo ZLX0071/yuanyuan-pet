@@ -15,7 +15,7 @@ from PyQt6.QtTest import QTest
 from yuanyuan.engine.pet_window import PetWindow
 from yuanyuan.engine.gait import Gait, _CONTACTS
 from yuanyuan.engine.carry import carry_frame
-from yuanyuan.engine.body_motion import paint_body
+from yuanyuan.engine.body_motion import chase_transfer, paint_body
 from yuanyuan.engine.animator import StateMachine
 from yuanyuan.content.pack_loader import load_pack
 
@@ -87,6 +87,16 @@ with patch('time.monotonic',lambda:now):
     assert pet.gait.look>.7
     step(47)
     assert pet.gait.look==0
+    if silk:
+        QTest.mouseMove(pet, QPoint(89, 15))
+        step(2)
+        assert 0 < pet.gait.ears < pet.gait.look and pet.gait.pitch < 0
+        QTest.mouseMove(pet, QPoint(87, 70))
+        step(4)
+        assert pet.gait.pitch > 0
+        pet.hide()
+        assert pet.gait.look == pet.gait.ears == pet.gait.pitch == pet._look_until == 0
+        pet.show()
     pet.play_fetch()
     step(21)
     assert pet.gait.clip=='run' and pet.ball.isVisible()
@@ -159,6 +169,38 @@ if silk:
     from yuanyuan.engine.outfit import Outfit, decorate
     from yuanyuan.engine.stance import key_at
 
+    # The jaws open over the ball, lift it and settle facing forward.
+    # At impact the highest hat must fit and the supporting feet stay put.
+    from yuanyuan.engine.retrieve import bow
+    for outfit in (Outfit(), Outfit("bow", "bell", "berry", "sailor", "lake"), Outfit("cap", "tie", "pine", "knit", "berry")):
+        def dress(name):
+            return [decorate(QPixmap(str(path)), name, i, outfit)
+                    for i, path in enumerate(pack.states[name].frame_paths)]
+        rising, catching = dress("rise"), dress("catch")
+        with patch.dict(sm.pixmaps, rise=rising, catch=catching):
+            for direction in (-1, 1):
+                rig = Gait(sm)
+                rig.switch("walk", "play", 0., direction)
+                seen = set()
+                for tick in range(30):
+                    pm, face = rig.sample(tick/60, direction)
+                    img = pm.toImage()
+                    if tick < 12:
+                        assert face == direction
+                        a = img.copy(0, 347, 336, 33)
+                        b = rising[-1].toImage().copy(0, 347, 336, 33)
+                        assert a.constBits().asstring(a.sizeInBytes()) == b.constBits().asstring(b.sizeInBytes()), (tick, outfit)
+                    assert not any(img.pixelColor(483, y).alpha() for y in range(380))
+                    assert not any(img.pixelColor(x, 379).alpha() for x in range(484))
+                    seen.add(hash(img.constBits().asstring(img.sizeInBytes())))
+                assert face == 1 and img == catching[3].toImage() and len(seen) >= 27
+                with patch.object(sm, "subtle_motion", False):
+                    assert rig.sample(.01, direction)[0].cacheKey() == catching[0].cacheKey()
+                rig.switch("play", "drag", .12, direction)
+                assert not rig.route
+        assert bow(rising[-1], rising[-1], 0.) is rising[-1]
+    print("✓ 接球双向制动、低头、抬起、收步、原帧回退和拖动取消")
+
     # Verify continuous bends against the actual decorated, high-DPI atlas.
     # Every contact strip must remain identical to the selected drawing.
     garments = Outfit("bow", "bell", "berry", "sailor", "lake")
@@ -168,6 +210,10 @@ if silk:
                 for i, path in enumerate(pack.states[name].frame_paths)]
 
     dressed_moves = {name: outfit_frames(name) for name in ("look", "rise", "walk", "run")}
+    # Reversed playback uses the same art. Its shirt and ribbon must match,
+    # too, even on the first three-quarter pose.
+    for i, pivot in enumerate(outfit_frames("pivot")):
+        assert pivot.toImage() == dressed_moves["rise"][4-i].toImage()
     with patch.dict(sm.pixmaps, dressed_moves):
         rig = Gait(sm)
         centre = dressed_moves["look"][0].toImage()
@@ -178,6 +224,39 @@ if silk:
             assert face == 1 and view != centre
             assert view.copy(0, 0, 484, 90) == centre.copy(0, 0, 484, 90)
             assert view.copy(0, 196, 484, 184) == centre.copy(0, 196, 484, 184)
+
+        rig.reset_glance()
+        views = []
+        for pitch in (-1., 1.):
+            with patch.object(sm, "current", "idle"):
+                rig.glance(0., 1., pitch)
+                view = rig.sample(1., 1)[0].toImage()
+            assert view.copy(0, 0, 484, 90) == centre.copy(0, 0, 484, 90)
+            assert view.copy(0, 196, 484, 184) == centre.copy(0, 196, 484, 184)
+            views.append(view.copy(210, 110, 90, 55))
+        assert views[0] != views[1]
+        with patch.object(sm, "subtle_motion", False), patch.object(sm, "current", "idle"):
+            rig.glance(0., .03, -1.)
+            assert rig.pitch == rig.ears == 0
+        print("✓ 反向穿搭一致，窗口内上下追视、耳尖滞后、隐藏及关闭复位")
+
+        assert chase_transfer(0.) == chase_transfer(1.) == chase_transfer(1.7) == 0.
+        assert chase_transfer(.43) > .99 and chase_transfer(1.57) < -.99
+        pm = dressed_moves["run"][2]
+        leans = []
+        for transfer in (-1., 0., 1.):
+            image = QImage(pm.size(), QImage.Format.Format_ARGB32_Premultiplied)
+            image.fill(0)
+            p = QPainter(image)
+            p.translate(242, 380)
+            try:
+                assert paint_body(p, pm, "run", 0., transfer=transfer)
+            finally:
+                p.end()
+            assert image.copy(0, 322, 484, 58) == pm.toImage().copy(0, 322, 484, 58)
+            leans.append(image.copy(175+round(7*transfer), 80, 210, 152))
+        assert leans[0] == leans[1] == leans[2]
+        print("✓ 追球起速与减速反向移重，肩颈整体平移、足掌不滑动")
 
         # Sampling a fetch at rest must select the grounded run pose without
         # advancing the physical stride or flashing the walking drawing.

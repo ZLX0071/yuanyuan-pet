@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from yuanyuan.content.pack_import import ImportError_, import_pack_zip  # noqa: E402
+from yuanyuan.content.pack_loader import PackError
 
 results: list[tuple[bool, str]] = []
 
@@ -39,7 +40,7 @@ PNG = bytes.fromhex(
 def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        pets = tmp / "pets"
+        pets = tmp / "pets [1]"
         good = tmp / "good.zip"
         make_zip(good, {
             "demo-pet/manifest.json": MANIFEST,
@@ -87,8 +88,27 @@ def main() -> int:
         try:
             import_pack_zip(bad2, pets)
             check(False, "坏包应拒绝")
-        except Exception as e:
+        except (ImportError_, PackError) as e:
             check(not (pets / "broken-pet").exists(), f"坏包已回滚（{type(e).__name__}）")
+
+        saved = pets / "demo-pet/manifest.json"
+        for label, entries in [
+            ("多根目录", {"demo-pet/manifest.json": "unwanted"}),
+            ("重复路径", {"new/MANIFEST.JSON": "duplicate"}),
+            ("Windows 路径", {r"new\other.txt": "x"}),
+            ("跨包帧", {"new/manifest.json": MANIFEST.replace("sprites/", "../demo-pet/sprites/")}),
+            ("非法档名", {"new/manifest.json": MANIFEST.replace("导入测试狗", "pet/name")}),
+            ("名称冲突", {"new/manifest.json": MANIFEST}),
+        ]:
+            make_zip(evil, {"new/manifest.json": MANIFEST.replace("导入测试狗", "新宠物"),
+                            "new/sprites/idle/idle_0.png": PNG, **entries})
+            try:
+                import_pack_zip(evil, pets)
+            except (ImportError_, PackError):
+                check(saved.read_text() == MANIFEST and list(pets.iterdir()) == [saved.parent],
+                      label + "拒绝且未污染旧包")
+            else:
+                check(False, label + "未被拒绝")
 
     failed = [msg for ok, msg in results if not ok]
     print("\n".join(msg for ok, msg in results if ok))

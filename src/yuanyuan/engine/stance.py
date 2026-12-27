@@ -5,7 +5,7 @@ from math import sin, pi
 from PyQt6.QtCore import QRectF
 from PyQt6.QtGui import QImage, QPainter, QPixmap
 
-from .portrait import _fade
+from .portrait import _blend, _fade, _mask
 
 # Time, centre of the eyes, left flank and bottom of the rigid head.
 # Give the large changes (sit -> raised paw, sit -> bow) more travel time.
@@ -86,6 +86,62 @@ def articulate(pm, adjustment):
     p.end()
     result.setDevicePixelRatio(pm.devicePixelRatio())
     return QPixmap.fromImage(result)
+
+
+def lead_turn(pm, frames, name, t, reversed_art):
+    """Look into the turn before the planted legs change support.
+
+    A single eye line clears the old face. Stop the mask above the shortest
+    collar and leave the loaded feet on their original contact strip.
+    """
+    if name not in ("rise", "pivot"):
+        return pm
+    keys, left, u = _interval(name, t)
+    if left not in (2, 3) or not .18 <= u < .5:
+        return pm
+    donor = frames[3-left if reversed_art else left+1]
+    if donor.size() != pm.size() or donor.devicePixelRatio() != pm.devicePixelRatio():
+        return pm
+    a, b = keys[left:left+2]
+    dx = (b[1]-a[1])*(u-1)
+    dy = (b[2]-a[2])*(u-1)
+    if left == 2:
+        dy += 9*sin(pi*u)
+    image = pm.toImage().convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    image.setDevicePixelRatio(1)
+    w, h = image.width(), image.height()
+    face = QImage(w, h, image.format())
+    face.fill(0)
+    p = QPainter(face)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    p.scale(w/484, h/380)
+    if left == 2:
+        # Only the crown and muzzle belong to this plane. Keep the lifted
+        # tail of the profile drawing behind the dog, on its own track.
+        p.drawPixmap(QRectF(dx+224, dy, 76, 380), donor, QRectF(192*w/484, 0, 108*w/484, h))
+        p.setClipRect(QRectF(dx+300, 0, 184, 380))
+    p.drawPixmap(QRectF(dx, dy, 484, 380), donor, QRectF(0, 0, w, h))
+    p.end()
+    if left == 2:
+        # The raised muzzle exposes the background behind the far ear.
+        mask = _mask(w, h, ((0, 179), (0, 190)), ((238, 0), (203, 0))).copy()
+        p = QPainter(mask)
+        p.scale(w/484, h/380)
+        edge = 321 + 64*u
+        p.fillRect(0, 0, 484, 122, _fade((0, 73), (0, 122)))
+        p.fillRect(0, 0, 484, 132, _fade((205+64*u, 0), (189+64*u, 0)))
+        p.fillRect(0, 145, 484, 97, _fade((edge, 203), (edge-6, 202)))
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+        p.fillRect(0, 0, 484, 245, _fade((edge, 218), (edge-6, 227)))
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        p.fillRect(0, 145, 484, 95, _fade((edge, 0), (edge-5, 0)))
+        p.end()
+    else:
+        mask = _mask(w, h, ((0, 162), (0, 176)), ((269, 0), (230, 0)),
+                     ((320, 113), (310, 97)))
+    _blend(image, face, mask)
+    image.setDevicePixelRatio(pm.devicePixelRatio())
+    return QPixmap.fromImage(image)
 
 
 def shift_weight(pm, frames, name, t, index, reversed_art):

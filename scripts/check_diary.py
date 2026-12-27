@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT / "src"))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
+from PyQt6.QtWidgets import QApplication, QLabel, QSystemTrayIcon
 
 
 def exercise():
@@ -66,6 +66,36 @@ def exercise():
         assert "无法恢复" in dlg.question.text()
         dlg.remove.click()
         assert not Journal(save).pins and not dlg.cards and not dlg.clear.isEnabled()
+        assert not dlg.week_buttons
+        save.set(KEY, {"days": {day(89): {"drink": 1}, day(83): {"pet": 2}, day(82): {"shake": 3}}})
+        life.journal = Journal(save)
+        dlg.check_new()
+        dlg.resize(396, 470)
+        QTest.qWait(50)
+        assert dlg.scroll.horizontalScrollBar().maximum() == 0
+        assert not any(tile.isEnabled() for tile in dlg.week_buttons.values())
+        def lines(widget):
+            return " ".join(item.text() for item in widget.findChildren(QLabel))
+        assert "明天到期" in lines(dlg.cards[day(89)])
+        assert "7 天后到期" in lines(dlg.cards[day(83)])
+        assert "到期" not in lines(dlg.cards[day(82)])
+        dlg.scroll.verticalScrollBar().setValue(dlg.scroll.verticalScrollBar().maximum())
+        grab(dlg, "expiry")
+        dlg.pin_buttons[day(89)].click()
+        assert "珍藏仍保留" in lines(dlg.cards[day(89)])
+        dlg.pin_buttons[day(89)].click()
+        assert "原日记仍在" in dlg.question.text()
+        QTest.keyClick(dlg, Qt.Key.Key_Escape)
+        assert not dlg.confirm.isVisible() and Journal(save).pins
+        # 新互动发生在两次轮询间。拒绝把旧卡片的点击套用到新场景。
+        life.journal = life.journal.record("pet")
+        dlg.pin_buttons[day(83)].click()
+        assert "有变化" in dlg.message.text() and day(83) not in Journal(save).pins
+        life.journal = life.journal.record("stroke")
+        dlg.clear.click()
+        assert "有变化" in dlg.message.text() and not dlg.confirm.isVisible()
+        assert Journal(save).pins
+        dlg.resize(564, 703)
         dlg.filters["全部"].click()
         seed = {day(0): {"shake": 2, "feed": 1}, day(1): {"play_ball": 2, "drink": 1},
                 day(2): {"shake": 3, "focus_done": 1}, day(3): {"pet": 2},
@@ -86,6 +116,25 @@ def exercise():
         QTest.qWait(60)
         assert next(iter(dlg.cards)) == day(1) and "珍藏 1/" in dlg.name.text()
         grab(dlg, "album")
+        assert len(dlg.week_buttons) == 7 and not dlg.week_buttons[day(6)].isEnabled()
+        assert "握手 5 次" in lines(dlg.scroll.widget())
+        assert "长期珍藏" in lines(dlg.scroll.widget()) and "自动精选" in lines(dlg.scroll.widget())
+        saved = save.get(KEY)
+        dlg.resize(396, 470)
+        QTest.qWait(50)
+        assert dlg.scroll.horizontalScrollBar().maximum() == 0
+        assert all(tile.width() >= 34 for tile in dlg.week_buttons.values())
+        grab(dlg, "week")
+        QTest.mouseClick(dlg.week_buttons[day(5)], Qt.MouseButton.LeftButton)
+        QTest.qWait(50)
+        assert dlg.filter == "全部" and dlg.filters["全部"].isChecked()
+        selected = dlg.cards[day(5)].parentWidget()
+        assert selected.visibleRegion().boundingRect().height() > 30
+        assert save.get(KEY) == saved
+        grab(dlg, "week-day")
+        dlg.filters["纪念册"].click()
+        dlg.resize(564, 703)
+        print("通过：窄窗七天回顾、空缺日期、点按翻页、到期提示、珍藏分组与过时卡片保护")
         dlg.pin_buttons[day(1)].click()
         dlg.cancel.click()
         assert Journal(save).pins
@@ -93,7 +142,7 @@ def exercise():
         dlg.remove.click()
         assert not Journal(save).pins and day(1) in life.journal.days
         dlg.toggle.click()
-        assert not dlg.pin_buttons and not life.journal.enabled
+        assert not dlg.pin_buttons and not life.journal.enabled and not dlg.week_buttons
         dlg.toggle.click()
         print("通过：纪念册珍藏、取消、移除、暂停和写入失败")
         dlg.filters["照料"].click()

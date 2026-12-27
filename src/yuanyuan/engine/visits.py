@@ -2,6 +2,7 @@
 import time
 
 from ..sense.presence import Presence
+from ..life.pace import read_pace
 
 PICKUP = "pick_up_ball"
 VISITS = ("bring", "cuddle", "welcome", "paw")
@@ -12,6 +13,8 @@ class Visits:
     def __init__(self, home, quiet, say, dismiss, respond):
         self.home, self.pet, self.life = home, home.pet, home.life
         self.quiet, self.say, self.dismiss, self.respond = quiet, say, dismiss, respond
+        self.pace = read_pace(home.save)
+        self.unanswered = 0
         self.checkin = None
         self.continuity = None
         self.open_local = None
@@ -65,10 +68,10 @@ class Visits:
         settings = self.home.settings
         if self.welcome_until > now and settings.welcome:
             self.welcome_until = 0.
-            self.next_welcome = now + 15*60
+            self.next_welcome = now + (7200 if self.pace == "light" else 900)
             self.pet.return_home("welcome")
             return True
-        if (not settings.visits or elapsed < self.life.visit_delay or now < self.next_invite
+        if (self.pace == "gesture" or not settings.visits or elapsed < self.life.visit_delay or now < self.next_invite
                 or self.life.need() or self.home.asking):
             return False
         if self.continuity and self.continuity.due() and now >= self.next_welcome:
@@ -94,7 +97,7 @@ class Visits:
                 kind = "bring" if favorite == "cuddle" and can_play else "cuddle"
             elif favorite != "bring" or can_play:
                 kind = favorite
-        self.next_invite = now + 3600
+        self.next_invite = now + (7200 if self.pace == "light" else 3600)
         self.pet.return_home(PICKUP if kind == "bring" else kind)
         return True
 
@@ -149,6 +152,10 @@ class Visits:
             return
         now = time.monotonic()
         if now >= self.expires:
+            if self.line and not self.chatting and self.offer in ("bring", "cuddle", "paw"):
+                self.unanswered = min(2, self.unanswered + 1)
+                if self.unanswered == 2:
+                    self.next_invite = max(self.next_invite, now + 7200)
             self.cancel()
         elif not self.line and not self.pet.gait.route:
             close = self.life.intimacy >= 40
@@ -159,6 +166,11 @@ class Visits:
                              else "爪爪准备好啦，点我握个手！")
                 self.pet.sm._start_gesture("thanks", now)
             elif self.offer == "welcome":
+                if self.pace == "gesture" and not self.chatting:
+                    self.pet.sm._start_gesture("wave", now)
+                    self.pet._touch_time = now
+                    self.stop()
+                    return
                 self.line = "终于等到你啦，点我抱抱！" if close else "欢迎回来！点我摸摸头吧。"
                 event = self.checkin() if self.checkin and self.home.settings.welcome else None
                 question = self.continuity.welcome() if not event and self.continuity else None
@@ -191,6 +203,8 @@ class Visits:
         kind = self.offer
         chat = self.chat if self.chatting else None
         self.stop()
-        if self.respond(kind) and chat:
-            chat.accepted(kind)
+        if self.respond(kind):
+            self.unanswered = 0
+            if chat:
+                chat.accepted(kind)
         return True

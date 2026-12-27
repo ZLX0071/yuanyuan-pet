@@ -76,7 +76,7 @@ def silhouette(state, index, pose):
         return NAP, True
     if (state, index) in (("dozy", 0), ("excited", 0), ("settle", 2), ("settle", 3)):
         return BOW, True
-    if (state, index) in (("catch", 2), ("excited", 2), ("pivot", 2), ("pivot", 3), ("rise", 2)):
+    if (state, index) in (("catch", 2), ("excited", 2), ("pivot", 2), ("rise", 2)):
         return TURN, False
     if tilt > 0:
         return FRONT.translated(-3, 0), False

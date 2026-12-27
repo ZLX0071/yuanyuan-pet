@@ -69,7 +69,11 @@ def scene_for(row, replied):
 
 def album(journal):
     """Rolling highlights, with the chosen scene frozen on pinned days."""
-    data = journal.data
+    return album_from_snapshot(journal.data)
+
+
+def album_from_snapshot(data):
+    """Use the very same dates as the day cards, even across midnight."""
     result = {}
     seen = set()
     for n, (day, row) in enumerate(sorted(data["days"].items()), 1):

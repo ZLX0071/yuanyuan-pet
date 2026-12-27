@@ -5,7 +5,8 @@ from typing import NamedTuple
 
 from .inbetweens import half_step
 from .portrait import glance_pose
-from .stance import DROWSY, articulate, key_at, shift_weight
+from .retrieve import retrieve
+from .stance import DROWSY, articulate, key_at, lead_turn, shift_weight
 
 
 class Segment(NamedTuple):
@@ -50,7 +51,7 @@ class Gait:
         self.route = []
         self.route_time = 0.
         self._drowsy_pose = DROWSY
-        self.look = 0.
+        self.reset_glance()
 
     def switch(self, old, new, now, direction):
         previous = self.route[0] if self.transitioning(now) else None
@@ -59,7 +60,7 @@ class Gait:
         self.route_time = now
         self.phase = self._contact_origin = 0.
         self.clip = new
-        self.look = 0.
+        self.reset_glance()
         if not self.enabled or new == "drag" or old == "drag":
             return
         if old == "walk" and new == "play" and "catch" in self.sm.pixmaps:
@@ -148,14 +149,25 @@ class Gait:
             return self._half_index
         return (2 + i + (fraction >= .5)) % count
 
-    def glance(self, target, dt):
+    def reset_glance(self):
+        self.look = self.pitch = self.ears = 0.
+
+    def glance(self, target, dt, pitch=0.):
         if self.sm.current != "idle" or self.route or "look" not in self.sm.pixmaps:
-            self.look = 0.
+            self.reset_glance()
             return False
-        self.look += (target-self.look) * (1-math.exp(-dt*12))
-        if abs(self.look-target) < .015:
-            self.look = target
-        return abs(target-self.look) > .015
+
+        def follow(current, goal, rate):
+            value = current + (goal-current) * (1-math.exp(-dt*rate))
+            return goal if abs(value-goal) < .015 else value
+
+        self.look = follow(self.look, target, 12)
+        if self.silk and self.sm.subtle_motion:
+            self.pitch = follow(self.pitch, pitch, 14)
+            self.ears = follow(self.ears, self.look, 9)
+            return self.look != target or self.pitch != pitch or self.ears != self.look
+        self.pitch = self.ears = 0.
+        return self.look != target
 
     def departure(self, pm, now, carrying, running):
         """Pick a launch drawing without advancing the travel odometer."""
@@ -189,6 +201,9 @@ class Gait:
             name, face = segment.name, segment.face
             frames = poses(name)
             elapsed = now-self.route_time
+            if (self.silk and self.sm.subtle_motion and name == "catch"
+                    and len(frames) == 4 and len(self.sm.pixmaps["rise"]) == 5):
+                return retrieve(self.sm.pixmaps["rise"][-1], frames, elapsed/segment.duration, face)
             if self.silk and name in ("pivot", "rise", "settle") and len(frames) == 5:
                 pos = segment.position(elapsed)
                 if name == "pivot":
@@ -217,6 +232,8 @@ class Gait:
                 if self.sm.subtle_motion:
                     pm = articulate(pm, adjustment)
                     pm = shift_weight(pm, frames, name, pos, index, reverse_art)
+                    if not carrying:
+                        pm = lead_turn(pm, frames, name, pos, reverse_art)
                 return pm, face
             idx = max(0, int(elapsed / segment.duration * len(frames)))
             idx = min(len(frames)-1, idx)
@@ -229,10 +246,10 @@ class Gait:
                 if frame.cacheKey() == pm.cacheKey():
                     return poses("idle")[i], 1
             return poses("idle")[0], 1
-        if abs(self.look) > .04:
+        if max(abs(self.look), abs(self.pitch), abs(self.ears)) > .04:
             frames = self.sm.pixmaps["look"]
             if self.silk and self.sm.subtle_motion and len(frames) == 4:
-                return glance_pose(frames, self.look), 1
+                return glance_pose(frames, self.look, self.pitch, self.ears), 1
             return frames[round(abs(self.look)*(len(frames)-1))], 1 if self.look>0 else -1
         if self.sm.current == "walk":
             frames = poses(self.clip or "walk")

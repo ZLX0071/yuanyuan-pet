@@ -116,6 +116,8 @@ class StorageDialog(QDialog):
             old = Save.restore(self.damaged, Path(source))
         except ValueError as exc:
             self.status.setText(str(exc))
+        except InvalidArchive:
+            self.status.setText("这份备份为空、损坏或格式不兼容。原存档未替换，请选择另一份同名备份。")
         except (OSError, sqlite3.Error) as exc:
             self.status.setText("未恢复，请检查备份或磁盘。" + storage_message(exc))
         else:

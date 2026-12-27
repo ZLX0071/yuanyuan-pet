@@ -59,7 +59,7 @@ POSES = {
     "look": [SIT, (81, 19, 81, 67, 0, False), (84, 19, 83, 67, 0, False),
              (87, 19, 84, 67, 0, False)],
     "pet": [SIT]*3 + [(81, 18, 81, 63, 0, False), LEFT, RIGHT, SIT],
-    "pivot": [STAND, STAND, TURN, TURN, SIT],
+    "pivot": [STAND, STAND, TURN, SIT, SIT],
     "play": [SIT]*2,
     "rise": [SIT, SIT, TURN, STAND, STAND],
     "run": [(x, y, x-9, y+40, -3, True) for x, y in
@@ -119,7 +119,10 @@ def decorate(pm, state, index, outfit):
     if outfit.neck and u:
         p.save()
         p.translate(u, v)
-        p.rotate(-24 if side else angle*.32)
+        quarter = poses[index] == TURN
+        p.rotate(-24 if side else -12 if quarter else angle*.32)
+        if quarter:
+            p.scale(.86, .90)
         if side:
             p.scale(.72, .77)
         band = QPainterPath(QPointF(-18, -3))

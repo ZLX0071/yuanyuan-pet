@@ -13,7 +13,7 @@ from yuanyuan.life.save import Save
 
 
 def check(root: Path) -> None:
-    assert APP_VERSION == "2.0.0" and SILK_PACK == "yuanyuan-silk"
+    assert APP_VERSION == "2.0.1" and SILK_PACK == "yuanyuan-silk"
     assert PACK_LABELS[SILK_PACK] == "缘缘 · 奶油卷毛"
     silk, classic, studio, custom = [root / name for name in
                                     (SILK_PACK, "yuanyuan", "yuanyuan-3d", "my-pet")]

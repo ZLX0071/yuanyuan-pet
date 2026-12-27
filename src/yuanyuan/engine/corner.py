@@ -207,6 +207,8 @@ class LivingCorner(QWidget):
         return False
 
     def can_ask(self):
+        if self.visits and (self.visits.pace == "gesture" or self.visits.quiet()):
+            return False
         t = self.request_time
         return not (type(t) in (int, float) and 0 < t <= time.time() < t+ASK_INTERVAL)
 

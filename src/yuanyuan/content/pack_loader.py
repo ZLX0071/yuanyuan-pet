@@ -49,6 +49,9 @@ def load_pack(pack_dir: str | Path) -> PetPack:
     warnings: list[str] = []
     if not meta.get("name"):
         raise PackError("manifest.json 里缺少 meta.name —— 宠物总得有个名字")
+    if (not isinstance(meta["name"], str) or len(meta["name"]) > 64 or
+            not meta["name"].strip() or any(ord(c) < 32 or c in '<>:"/\\|?*' for c in meta["name"])):
+        raise PackError("宠物名字含文件名不支持的字符或过长")
     if not meta.get("license"):
         warnings.append("meta.license 缺失：无法确认素材版权来源（v1 起将拒载）")
 
@@ -62,7 +65,17 @@ def load_pack(pack_dir: str | Path) -> PetPack:
         if not isinstance(st, dict):
             raise PackError(f"状态 '{name}' 的定义应该是一个 {{…}} 对象")
         frames_spec = st.get("frames")
-        paths = sorted(Path(p) for p in globmod.glob(str(pack_dir / frames_spec))) if frames_spec else []
+        if (not isinstance(frames_spec, str) or not frames_spec.startswith("sprites/")
+                or not frames_spec.lower().endswith(".png") or "\\" in frames_spec or ":" in frames_spec
+                or any(not part or part.endswith((" ", ".")) for part in frames_spec.split("/"))
+                or globmod.has_magic(frames_spec.rsplit("/", 1)[0])):
+            raise PackError("帧路径应为 sprites/ 下的 PNG，只有文件名可含通配符")
+        parent = pack_dir / frames_spec.rsplit("/", 1)[0]
+        if not parent.resolve().is_relative_to(pack_dir.resolve()):
+            raise PackError("帧目录越界")
+        paths = sorted(pack_dir / p for p in globmod.glob(frames_spec, root_dir=pack_dir))
+        if any(not p.is_file() or p.is_symlink() for p in paths):
+            raise PackError("帧文件含链接或无法读取")
         if not paths:
             raise PackError(f"状态 '{name}' 找不到任何帧图片（按通配符 {frames_spec or '（frames 未填写）'} 查找）—— 请确认 sprites 目录下的文件名")
         for p in paths:

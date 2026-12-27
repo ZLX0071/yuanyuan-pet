@@ -301,7 +301,7 @@ def paint_portrait(painter: QPainter, pm: QPixmap, state: str, index: int, t: fl
     return True
 
 
-def glance_pose(frames, amount):
+def glance_pose(frames, amount, pitch=0., ears=0.):
     """Turn the muzzle inside a forward-facing collar and a fixed crown.
 
     The source atlas contains rightward views. Reflect only the face area
@@ -309,7 +309,7 @@ def glance_pose(frames, amount):
     """
     t = min(1., abs(amount))
     index = round(t*3)
-    if not index:
+    if not (t or pitch or ears):
         return frames[0]
     base = frames[0].toImage().convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
     base.setDevicePixelRatio(1)
@@ -321,12 +321,12 @@ def glance_pose(frames, amount):
     p = QPainter(posed)
     p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
     p.scale(w/484, h/380)
-    side = 1 if amount > 0 else -1
+    side = 1 if amount >= 0 or not index else -1
     p.translate(254, 141)
     p.scale(side, 1)
     # Align the nose between the three discrete eye directions.
-    x = 17*(t*3-index)
-    p.drawImage(QRectF(-254+x, -141, 484, 380), face)
+    x = 17*(t*3-index) if index else 29*amount
+    p.drawImage(QRectF(-254+x, -141+6*pitch, 484, 380), face)
     p.end()
     left, right = (180, 336) if side == 1 else (162, 307)
     _blend(base, posed, _mask(w, h, ((0, 102), (0, 92)), ((0, 177), (0, 195)),
@@ -340,8 +340,9 @@ def glance_pose(frames, amount):
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         p.scale(w/484, h/380)
         p.translate(x, 106)
-        p.rotate(-3.8*amount)
-        p.scale(1, 1-.037*amount*direction)
+        # Let the curls settle after the muzzle, including during a reversal.
+        p.rotate(-4.7*ears + 1.4*direction*pitch)
+        p.scale(1, 1-.037*ears*direction+.026*pitch)
         p.drawImage(QRectF(-x, -106, 484, 380), base)
         p.end()
         # Shade the outer folds on the receding ear, and rake a narrow

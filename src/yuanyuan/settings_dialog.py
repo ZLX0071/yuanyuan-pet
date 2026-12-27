@@ -96,6 +96,10 @@ class SettingsDialog(QDialog):
                 hint.setText("当前为离线模式。请检查启动环境的密钥、HTTPS 服务地址与网络连接后重启。")
         hint.setWordWrap(True)
         chat.addWidget(hint)
+        if "open_memory" in self.ctx:
+            manage = QPushButton("管理普通 AI 对话记忆…")
+            manage.clicked.connect(self.ctx["open_memory"])
+            chat.addWidget(manage)
         chat.addStretch()
 
         # ---- 提醒 ----

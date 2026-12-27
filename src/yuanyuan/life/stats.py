@@ -159,22 +159,20 @@ class Evolution:
 
     # ---- 陪伴仪式感（M2.5-N3）：天数 / 连续陪伴 / 每日首喂双倍 ----
     def _init_companionship(self) -> None:
-        today = datetime.date.today().isoformat()
-        self.first_day = str(self.save.get("first_day") or today)
-        self.save.set("first_day", self.first_day)
-        streak = int(self.save.get("streak", 1) or 1)
-        last = self.save.get("last_active_date")
-        if last != today:
-            yesterday = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
-            self.streak = streak + 1 if last == yesterday else 1  # 断一天重计
-            self.save.set_many({"streak": self.streak, "last_active_date": today})
-        else:
-            self.streak = streak
+        today = datetime.date.today()
+        self.first_day = str(self.save.get("first_day") or today.isoformat())
+        self.streak = max(1, int(self.save.get("streak", 1) or 1))
+        try:
+            last = datetime.date.fromisoformat(self.save.get("last_active_date"))
+        except (TypeError, ValueError):
+            last = None
+        # A one-day rollback can be travel across midnight. Never count it twice.
+        self._active_day = last if last and last <= today + datetime.timedelta(days=1) else None
 
     def day_count(self) -> int:
         try:
             first = datetime.date.fromisoformat(self.first_day)
-            return (datetime.date.today() - first).days + 1
+            return max(1, (datetime.date.today() - first).days + 1)
         except ValueError:
             return 1
 
@@ -272,7 +270,15 @@ class Evolution:
         today = datetime.date.today()
         if self.journal and today != self._pruned_on:
             changes[JOURNAL_KEY] = self.journal.data
+        if self._pruned_on is None:
+            changes["first_day"] = self.first_day
+        if self._active_day is None or today > self._active_day:
+            streak = self.streak + 1 if self._active_day == today - datetime.timedelta(days=1) else 1
+            changes.update(last_active_date=today.isoformat(), streak=streak)
         self.save.set_many(changes)
+        if "streak" in changes:
+            self.streak = changes["streak"]
+            self._active_day = today
         self._pruned_on = today
 
     def summary(self) -> str:

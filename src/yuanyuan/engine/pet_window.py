@@ -12,11 +12,12 @@ from PyQt6.QtWidgets import QMenu, QPushButton, QWidget
 
 from ..content.models import PetPack
 from .animator import StateMachine
-from .body_motion import chase_progress, paint_body
+from .body_motion import chase_progress, chase_transfer, paint_body
 from .fetch import FetchBall
 from .gait import Gait
 from .physics import VerticalPhysics
 from .portrait import paint_portrait
+from .retrieve import bow
 
 STROKE_HINT = "不用按键，在脸上左右来回摸一摸"
 DRAG_THRESHOLD = 6  # px；超过视为拖拽而非点击
@@ -85,7 +86,7 @@ class PetWindow(QWidget):
         self._stroke_ready = 0.
         if "nuzzle" in sm.gestures:
             self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips)
-        self._look_target = 0.
+        self._look_target = self._look_pitch = 0.
         self._look_until = 0.
         self._home_x = None
         self._first_step = 0.
@@ -111,6 +112,7 @@ class PetWindow(QWidget):
         self._last_tick = time.monotonic()
         self._home_x = None
         self._reset_stroke()
+        self._look_until = 0.
         self._lean_start = -math.inf
         self.gait.switch(_old, _new, self._last_tick, self._walk_dir)
         self._first_step = self._last_tick + sum(r.duration for r in self.gait.route)
@@ -129,6 +131,8 @@ class PetWindow(QWidget):
             self.corner.cancel_trip()
             self.corner.hide()
         self._reset_stroke()
+        self.gait.reset_glance()
+        self._look_until = 0.
         if self.ball.isVisible() or self._home_x is not None:
             self.sm.force(self.pack.default_state)
         self.ball.hide()
@@ -334,6 +338,9 @@ class PetWindow(QWidget):
                 if self.gait.enabled:
                     progress = chase_progress(elapsed)
                 reach = 167*self.width()/self.gait.WIDTH if self.gait.enabled else 0
+                if (self.gait.silk and self.sm.subtle_motion and len(self.sm.pixmaps["rise"]) == 5
+                        and len(self.sm.pixmaps.get("catch", ())) == 4):
+                    reach = 126*self.width()/self.gait.WIDTH
                 x = self._runner_start + (self.ball.end-self._runner_start-self._walk_dir*reach)*progress
                 self._move_stride(self._bounded_x(round(x-self.width()/2), geo), floor, "run")
                 if progress >= 1 or floor != self.ball.floor:
@@ -368,8 +375,11 @@ class PetWindow(QWidget):
         if self.toolTip() == STROKE_HINT and not self.sm.can_play_gesture("nuzzle"):
             self._reset_stroke()
         if self.sm.gesturing or (self.corner and self.corner.visits and self.corner.visits.offer):
-            self.gait.look = self._look_until = 0.
-        turning = self.gait.glance(self._look_target if now < self._look_until else 0., dt)
+            self.gait.reset_glance()
+            self._look_until = 0.
+        watching = now < self._look_until
+        turning = self.gait.glance(self._look_target if watching else 0., dt,
+                                   self._look_pitch if watching else 0.)
         active = (turning or falling or state.speed or self.gait.route or self._moved
                   or self.sm.gesturing or self.sm.current in ("play", "pet", "shake", "excited")
                   or now - self._touch_time < 0.8)
@@ -464,8 +474,25 @@ class PetWindow(QWidget):
             pm, clip, offset, departure = self.gait.departure(
                 pm, now, bool(visits and visits.carrying),
                 self.ball.isVisible() or self._home_x is not None)
+            if (self.ball.isVisible() and clip == "run" and len(self.sm.pixmaps["rise"]) == 5
+                    and len(self.sm.pixmaps.get("catch", ())) == 4):
+                elapsed = now-self.ball.t0
+                standing = self.sm.pixmaps["rise"][-1]
+                if elapsed > 1.54:
+                    painter.translate(-self.gait.offset_x*self.width()/self.gait.WIDTH, 0)
+                    reaching = bow(standing, standing, (elapsed-1.54)/.15)
+                    size = reaching.deviceIndependentSize()
+                    painter.drawPixmap(QPointF(-size.width()/2, -size.height()), reaching)
+                    return True
+                if elapsed > 1.44:
+                    u = (1.54-elapsed)/.10
+                    # Plant both feet together. The intermediate launch masks
+                    # assume a planted run key and would cut airborne legs.
+                    departure = standing, u if u >= .72 else u*.24
             painter.translate((offset-self.gait.offset_x)*self.width()/self.gait.WIDTH, 0)
-            return paint_body(painter, pm, clip, self.gait.contact_phase, offset, departure)
+            transfer = chase_transfer(now-self.ball.t0) if self.ball.isVisible() else 0.
+            return paint_body(painter, pm, clip, self.gait.contact_phase, offset,
+                              departure, transfer=transfer)
         # Match the actual frame, including a gesture played while nominally idle.
         # Leave carry, glance and unrelated clips on their own rig.
         poses = ("idle", "pet", "shake", "excited") if self.sm.gesturing else (current,)
@@ -556,7 +583,8 @@ class PetWindow(QWidget):
                     self.actions["stroke"]()
                 self._touch_time = now
                 self._stroke_ready = now + 5.
-                self.gait.look = self._look_until = 0.
+                self.gait.reset_glance()
+                self._look_until = 0.
                 self._anim_timer.start(33)
                 self.update()
 
@@ -578,6 +606,7 @@ class PetWindow(QWidget):
                 # Only local hover events. Don't request global cursor access.
                 self._look_target = max(-1.,min(1.,(e.position().x()/self.width()-.5)*2.7))
                 now = time.monotonic()
+                self._look_pitch = max(-1., min(1., (e.position().y()/self.height()-.36)*2.8))
                 self._look_until = now + 1.1
                 if "nuzzle" in self.sm.gestures:
                     self._stroke(e, now)
