@@ -38,6 +38,8 @@ def exercise():
             return next(w for w in qt.topLevelWidgets() if isinstance(w, Wardrobe) and w.isVisible())
 
         room = visible()
+        room.buttons["body", "knit"].click()
+        room.buttons["fabric", "grape"].click()
         room.buttons["head", "daisy"].click()
         room.buttons["neck", "bell"].click()
         room.buttons["dye", "pine"].click()
@@ -48,6 +50,8 @@ def exercise():
         pet.actions["resize_pet"](.36)
         menu["缘缘的衣橱…"].trigger()
         assert visible().draft.head == "daisy"
+        assert visible().draft.body == "knit" and visible().draft.fabric == "grape"
+        assert {item.text() for item in menu["日常动作"].menu().actions()} >= {"挥爪招呼", "趴下眯眯", "歪头蹭蹭"}
         visible().reject()
         pet.actions["resize_pet"](.28)
         assert pet.sm.pixmaps["idle"][0].toImage() == after

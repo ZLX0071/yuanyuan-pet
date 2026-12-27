@@ -16,6 +16,7 @@ from .fetch import FetchBall
 from .gait import Gait
 from .physics import VerticalPhysics
 
+STROKE_HINT = "不用按键，在脸上左右来回摸一摸"
 DRAG_THRESHOLD = 6  # px；超过视为拖拽而非点击
 
 
@@ -73,6 +74,12 @@ class PetWindow(QWidget):
         self.ball = FetchBall()
         self.gait = Gait(sm)
         self.setMouseTracking(self.gait.enabled)
+        self._stroke_side = 0
+        self._stroke_turns = 0
+        self._stroke_until = 0.
+        self._stroke_ready = 0.
+        if "nuzzle" in sm.gestures:
+            self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips)
         self._look_target = 0.
         self._look_until = 0.
         self._home_x = None
@@ -98,6 +105,7 @@ class PetWindow(QWidget):
         self._step_remainder = 0.0
         self._last_tick = time.monotonic()
         self._home_x = None
+        self._reset_stroke()
         self.gait.switch(_old, _new, self._last_tick, self._walk_dir)
         self._first_step = self._last_tick + sum(r[-1] for r in self.gait.route)
         if self.isVisible():
@@ -111,6 +119,7 @@ class PetWindow(QWidget):
 
     def hideEvent(self, event) -> None:
         self._anim_timer.stop()
+        self._reset_stroke()
         if self.ball.isVisible() or self._home_x is not None:
             self.sm.force(self.pack.default_state)
         self.ball.hide()
@@ -281,10 +290,13 @@ class PetWindow(QWidget):
                 pos = QPoint(self._bounded_x(self.x(), geo), floor - self.height())
                 if self.pos() != pos:
                     self.move(pos)
+        if self.toolTip() == STROKE_HINT and not self.sm.can_play_gesture("nuzzle"):
+            self._reset_stroke()
         if self.sm.gesturing:
             self.gait.look = self._look_until = 0.
         turning = self.gait.glance(self._look_target if now < self._look_until else 0., dt)
-        active = turning or falling or state.speed or self.gait.route or self._moved or now - self._touch_time < 0.8
+        active = (turning or falling or state.speed or self.gait.route or self._moved
+                  or self.sm.gesturing or now - self._touch_time < 0.8)
         interval = 33 if active else (200 if self.sm.current == "sleep" else 125)
         if len(self.sm.pixmaps[self.sm.current]) > 1 and state.fps > 0:
             interval = min(interval, max(33, int(1000 / state.fps)))
@@ -379,13 +391,48 @@ class PetWindow(QWidget):
         p.restore()
 
     # ---- 鼠标：点击 / 双击 / 拖拽 ----
+    def _reset_stroke(self):
+        self._stroke_side = self._stroke_turns = 0
+        if self.toolTip() == STROKE_HINT:
+            self.setToolTip("")
+
+    def _stroke(self, e, now):
+        # 只看窗口内脸颊两侧的交替经过。中间留出死区，避免抖动误触。
+        x, y = e.position().x() / self.width(), e.position().y() / self.height()
+        if (e.buttons() or not (.24 <= x <= .76 and .10 <= y <= .61)
+                or now < self._stroke_ready or self._physics.mode != "rest"
+                or self.gait.route or not self.sm.can_play_gesture("nuzzle")):
+            self._reset_stroke()
+            return
+        if not self.toolTip():
+            self.setToolTip(STROKE_HINT)
+        side = -1 if x <= .43 else 1 if x >= .57 else 0
+        if not side:
+            return
+        if not self._stroke_side or now > self._stroke_until:
+            self._stroke_until = now + 1.8
+            self._stroke_turns = 0
+        elif side != self._stroke_side:
+            self._stroke_turns += 1
+        self._stroke_side = side
+        if self._stroke_turns == 2:
+            self._reset_stroke()
+            if self.sm.play_gesture("nuzzle"):
+                self._touch_time = now
+                self._stroke_ready = now + 5.
+                self.gait.look = self._look_until = 0.
+                self._anim_timer.start(33)
+                self.update()
+
     def mousePressEvent(self, e) -> None:
+        self._reset_stroke()
         if e.button() == Qt.MouseButton.LeftButton:
             self._press_pos = e.globalPosition().toPoint()
             self._drag_offset = self._press_pos - self.pos()
             self._moved = False
 
     def leaveEvent(self, event):
+        self._reset_stroke()
         self._look_until = 0.
         super().leaveEvent(event)
 
@@ -394,7 +441,10 @@ class PetWindow(QWidget):
             if self.gait.enabled and self.sm.current == "idle":
                 # Only local hover events. Don't request global cursor access.
                 self._look_target = max(-1.,min(1.,(e.position().x()/self.width()-.5)*2.7))
-                self._look_until = time.monotonic()+1.1
+                now = time.monotonic()
+                self._look_until = now + 1.1
+                if "nuzzle" in self.sm.gestures:
+                    self._stroke(e, now)
                 if self.isVisible() and self._anim_timer.interval() > 33:
                     self._anim_timer.setInterval(33)
             return

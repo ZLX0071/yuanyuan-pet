@@ -4,6 +4,8 @@ from dataclasses import asdict, dataclass
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
 
+from .clothes import BODY, garment
+
 RIG = "yuanyuan-silk"
 KEY = f"wardrobe.v1.{RIG}"
 HEAD = {"": "不戴", "bow": "缎带结", "daisy": "雏菊", "cap": "贝雷帽"}
@@ -17,6 +19,8 @@ class Outfit:
     head: str = ""
     neck: str = ""
     dye: str = "berry"
+    body: str = ""
+    fabric: str = "berry"
 
     @classmethod
     def read(cls, save):
@@ -26,7 +30,8 @@ class Outfit:
         def valid(key, options):
             value = raw.get(key)
             return value if isinstance(value, str) and value in options else next(iter(options))
-        return cls(valid("head", HEAD), valid("neck", NECK), valid("dye", DYES))
+        return cls(valid("head", HEAD), valid("neck", NECK), valid("dye", DYES), valid("body", BODY),
+                   valid("fabric", DYES))
 
     def write(self, save):
         save.set(KEY, asdict(self))
@@ -82,7 +87,7 @@ def ribbon(p, color):
 
 
 def decorate(pm, state, index, outfit):
-    if not outfit.head and not outfit.neck:
+    if not outfit.head and not outfit.neck and not outfit.body:
         return pm
     poses = POSES.get(state, ())
     if index >= len(poses) or pm.isNull():
@@ -93,6 +98,8 @@ def decorate(pm, state, index, outfit):
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.scale(pm.width()/161, pm.height()/127)
     color = QColor(DYES[outfit.dye][1])
+    if outfit.body:
+        garment(p, outfit.body, QColor(DYES[outfit.fabric][1]), state, index, poses[index])
     fabric = QLinearGradient(0, -8, 0, 10)
     fabric.setColorAt(0, color.lighter(138))
     fabric.setColorAt(.44, color)

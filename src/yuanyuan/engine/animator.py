@@ -53,10 +53,13 @@ class StateMachine(QObject):
         self._last_interaction = self._frame_t0
         return True
 
+    def can_play_gesture(self, key: str) -> bool:
+        return (key in self.gestures and self.current == "idle" and not self._locked
+                and not self.gesturing and self._behavior_until is None
+                and not (self.focus is not None and self.focus.on))
+
     def _start_gesture(self, key: str, now: float) -> bool:
-        if (key not in self.gestures or self.current != "idle" or self._locked
-                or self.gesturing or self._behavior_until is not None
-                or (self.focus is not None and self.focus.on)):
+        if not self.can_play_gesture(key):
             return False
         self._gesture = key
         self._last_auto = self._frame_t0 = now

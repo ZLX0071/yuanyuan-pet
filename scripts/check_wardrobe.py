@@ -8,9 +8,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QPixmap
+from PyQt6.QtGui import QImage, QPixmap
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QScrollArea
 
 from yuanyuan.content.pack_loader import load_pack
 from yuanyuan.engine.outfit import KEY, POSES, Outfit, decorate
@@ -23,6 +23,12 @@ def click(button):
     QTest.mouseClick(button, Qt.MouseButton.LeftButton)
 
 
+def pixels(image, fmt):
+    # QPixmap copies can lose the sRGB tag on Cocoa. Compare the actual channels.
+    normalized = image.convertToFormat(fmt)
+    return normalized.constBits().asstring(normalized.sizeInBytes())
+
+
 def main(folder):
     app = QApplication([])
     pack = load_pack(ROOT / "pets/yuanyuan-silk")
@@ -33,7 +39,14 @@ def main(folder):
     store.set(KEY, {"head": [], "neck": "new", "dye": None})
     assert Outfit.read(store) == Outfit()
     store.set(KEY, None)
-    look = Outfit("bow", "scarf", "lake")
+    look = Outfit("bow", "bell", "berry", "sailor", "lake")
+    for invalid in ([], "other", None):
+        store.set(KEY, {"head": "cap", "neck": "tie", "dye": "pine",
+                        "body": invalid, "fabric": invalid})
+        assert Outfit.read(store) == Outfit("cap", "tie", "pine")
+    store.set(KEY, {"head": "daisy", "dye": "lake"})
+    assert Outfit.read(store) == Outfit("daisy", "", "lake")
+    store.set(KEY, None)
     frames = 0
     for name, poses in POSES.items():
         paths = pack.states[name].frame_paths
@@ -46,6 +59,16 @@ def main(folder):
                 image = decorate(pix, name, i, outfit).toImage()
                 assert image != pix.toImage()
                 assert not any(image.pixelColor(x, 0).alpha() for x in range(image.width())), (name, i)
+            original = pix.toImage()
+            fmt = QImage.Format.Format_ARGB32_Premultiplied
+            source_pixels = pixels(original, fmt)
+            alpha = pixels(original, QImage.Format.Format_Alpha8)
+            top = pixels(original.copy(0, 0, 484, 115), fmt)
+            for body in ("sailor", "knit", "denim"):
+                image = decorate(pix, name, i, Outfit(body=body)).toImage()
+                assert pixels(image, fmt) != source_pixels, (name, i, body)
+                assert pixels(image, QImage.Format.Format_Alpha8) == alpha, (name, i, body)
+                assert pixels(image.copy(0, 0, 484, 115), fmt) == top, (name, i, body)
             frames += 1
     print("逐帧换装与画布检查", frames)
 
@@ -57,6 +80,17 @@ def main(folder):
 
     room = open_room()
     assert not room.apply.isEnabled()
+    scroll = room.findChild(QScrollArea)
+    if scroll:
+        assert room.height() < room.screen().availableGeometry().height()
+        scroll.ensureWidgetVisible(room.buttons["dye", "pine"])
+        app.processEvents()
+        assert room.apply.isVisible() and not room.buttons["dye", "pine"].visibleRegion().isEmpty()
+        scroll.ensureWidgetVisible(room.stage)
+    assert not room.buttons["fabric", "pine"].isEnabled()
+    click(room.buttons["body", "knit"])
+    click(room.buttons["fabric", "pine"])
+    assert room.draft == Outfit(body="knit", fabric="pine")
     click(room.buttons["head", "cap"])
     click(room.poses["run"])
     assert room.timer.isActive()
@@ -70,12 +104,17 @@ def main(folder):
         assert room.grab().save(sys.argv[1])
     for key in room.poses:
         click(room.poses[key])
-        assert room.frame[0] != "idle"
+        assert room.poses[key].isChecked()
+        if key in ("run", "sleep", "side"):
+            assert room.frame[0] == {"run": "run", "sleep": "sleep", "side": "walk"}[key]
         while room.timer.isActive():
             room.timer.stop()
             room.advance()
+    click(room.poses["side"])
+    assert room.frame == ("walk", 0)
+    click(room.poses["sleep"])
     assert room.frame == ("sleep", 0)
-    click(room.buttons["neck", "scarf"])
+    click(room.buttons["neck", "bell"])
     assert room.frame == ("idle", 0)
     store._conn.execute("PRAGMA query_only=ON")
     click(room.apply)
