@@ -176,7 +176,9 @@ def exercise():
 
     with patch.object(QApplication, "exec", staticmethod(drive)), patch.object(QSystemTrayIcon, "showMessage"), \
             patch.object(app.ForegroundPoller, "is_fullscreen", return_value=False):
-        assert app.main(["--smoke", "60"]) == 0
+        # Native window startup may cross the accelerated one-second decay tick.
+        # Keep interaction rewards exact while advancing the animation clock.
+        assert app.main(["--smoke", "60", "--fast-life", "0"]) == 0
 
 
 
