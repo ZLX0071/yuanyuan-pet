@@ -1,6 +1,7 @@
 """Drive the real panel, tray, live sprite and scaling under a fresh profile."""
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from unittest.mock import patch
@@ -67,6 +68,13 @@ def exercise():
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as folder:
-        os.environ["YUANYUAN_PROFILE"] = folder
+    # Windows keeps Qt's single-instance lock open until the application process exits.
+    if os.environ.get("YY_FITTING_CHILD") == "1" and os.environ.get("YUANYUAN_PROFILE"):
         exercise()
+    else:
+        with tempfile.TemporaryDirectory() as folder:
+            env = dict(os.environ, YUANYUAN_PROFILE=folder, YY_FITTING_CHILD="1")
+            subprocess.run([sys.executable, __file__, *sys.argv[1:]], env=env,
+                           check=True, timeout=45)
+            logs = list((Path(folder) / "data/logs").glob("*.log"))
+            assert logs and all("Traceback" not in p.read_text(encoding="utf-8") for p in logs)
