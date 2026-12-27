@@ -451,3 +451,15 @@ unset YUANYUAN_AI_API_KEY YUANYUAN_AI_BASE_URL YUANYUAN_AI_MODEL YUANYUAN_AI_TRU
 - Mac 25 组离屏、9 组 Cocoa、成品启动、强制中断恢复和深度严格验签通过。交付副本用隔离的紫色背带装、红色配饰连续两次启动，确认两次截图、配置和退出标记一致。Apple Silicon ZIP 解压复验签名通过，SHA-256 为 d351eccc8c428979d776840a068b7d7b67b5a6fdf948ade9e44bacf73555f78b。本地签名，未做 Apple 公证。
 - [Windows CI](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52095237045) 对 fa0dac9 运行 25 组离屏与 7 组 Windows 原生 Qt 检查，核对日志含两次衣橱、六段点播和轻扫测试。成品 EXE 通过启动、重复启动召回、强制中断后恢复等测试。[Windows x64](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52095237045/artifacts/17970431843) 共 57,037,524 字节，SHA-256 为 6ea029017de5285ab415b9754657809fba2d983abbdc295fb2abc63ed2335fc7。未做发行商签名。
 - 下载副本已核对 SHA-256、逐文件 CRC 和根目录 YuanyuanPet.exe。对照本期目标验收通过。仅更新 GitHub 开发分支，未合并 main 或发布。
+
+## 2026-12-27 · 桌面生活角
+
+基线 43ddfce，功能提交 f3d7fe0，开发分支 codex/mac-daily。启动及复测沿用文首命令。默认奶油卷毛右键面板或托盘打开「生活角」。原有「回窝小睡」可立即使用。
+
+- 桌宠旁的独立透明图层跟随当前屏幕可用区域和桌宠大小，使用 Qt 不接收输入、不接收焦点标志。默认按需显示，可以常驻或彻底收起。左下、右下两种位置，三套布艺、地毯和玩具可选。本地 living_corner.v1 单键提交，未知字段回退，取消和只读失败保留原状态。
+- 约 70 秒未互动且饱食值足够时可主动找球，同一次闲置最多一次。使用已有步态、转身、追球、接球和睡姿，不扣手动互动次数，不发养成奖励，不推迟打盹。玩具离开时隐藏静态球，保留骨头。自由散步关闭时保留手动互动。作息中未设置时长的睡眠在适合移动时接入回窝。
+- 修复召回后小窝把缘缘拉回角落的问题。第一轮多屏边界测试的旧替身缺少 corner 属性，补齐后新增取消行程和解除回窝两条断言。check_corner.py 验证预览、取消、只读重试、重开、负坐标、模拟闲置找球与入睡、拖动、专注暂停、静默、全屏信号和召回。check_fitting.py 覆盖真实托盘和面板入口、保存、隐藏和重新显示。
+- 同会话复核。子助手负责生活角插画，主助手负责交互、集成、测试与成品核验。生活角演示由隔离的 Qt 窗口帧合成，快进空闲等待。未访问个人存档或调用模型，未增加后台计划任务。
+- Mac 26 组离屏及 10 组 Cocoa 检查、启动和异常退出恢复通过。用隔离的左下角蜜桃粉常驻配置和旧穿搭连续启动成品两次，核对数据库、面板截图及退出标记。Apple Silicon 应用和 ZIP 解压副本均通过深度严格验签。ZIP SHA-256 为 40396f7fe2f01a119f2b4e19aafb3338e7c4d6c0153f740dabf95cdebd94542e。本地签名未做 Apple 公证。
+- [Windows CI](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52096823030) 在 f3d7fe0 通过 26 组离屏、8 组原生检查，核对两轮生活角专项与 EXE 重复启动、异常中断恢复日志。[x64 附件](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52096823030/artifacts/17971031942) 57,057,138 字节。SHA-256 为 123e7b57b787ae23a461915043d00b95e37445cca6a36455225b9eb800cda288。未做 Windows 发行商签名。全屏使用模拟信号，未覆盖所有实体多屏和不同系统中跨应用点击穿透的实机体验。
+- Windows 下载副本 SHA-256 与上传记录一致，ZIP 逐文件 CRC 通过，根目录含 YuanyuanPet.exe。验收通过。仅同步开发分支，没有合并主分支或发布。
