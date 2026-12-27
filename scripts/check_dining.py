@@ -92,7 +92,7 @@ def main(tmp):
         editor.undo.click()
         assert editor.draft == moved
         editor.buttons["bed"].click()
-        QTest.mouseClick(board, Qt.MouseButton.LeftButton, pos=end-QPoint(110, 0))
+        QTest.mouseClick(board, Qt.MouseButton.LeftButton, pos=end-QPoint(board.area().width()//4, 0))
         assert "bed" in editor.draft.positions
         if len(sys.argv) > 1:
             for widget, name in ((dlg, "corner"), (editor, "layout")):
@@ -153,7 +153,9 @@ def main(tmp):
         assert sm.current == "play"
         pet.go_home()
         advance(1)
-        assert pet.geometry().bottom() < geo.center().y()
+        bed = anchors(geo, pet.width(), plan)["bed"]
+        assert pet.x() == bed.x()-pet.width()//2
+        assert pet.geometry().bottom()+1 == bed.y()-round(23*pet.width()/161)
         pet.hide()
         save.close()
         reopened = Save(path)
