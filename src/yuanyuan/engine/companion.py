@@ -190,6 +190,8 @@ class CompanionPanel(AnchoredTool):
             QPushButton:hover, QPushButton:focus {background:#eedbc4;}
             QPushButton:pressed {background:#e6ccaf;}
             QPushButton#chat {background:#93452e; color:white; border-radius:16px; font-weight:600;}
+            QPushButton#quiet {background:#e5eee7; color:#315b50; border-radius:16px;}
+            QPushButton#quiet:hover, QPushButton#quiet:focus {background:#cce0d4;}
             QPushButton#chat:hover, QPushButton#chat:focus {background:#70321f;}
             QPushButton#toggle_focus, QPushButton#pause_focus {background:#e4eee4; color:#285747;}
             QPushButton#toggle_focus:hover, QPushButton#pause_focus:hover,
@@ -246,6 +248,10 @@ class CompanionPanel(AnchoredTool):
 
         attach(None, "chat", QPushButton("聊聊天"), 32)
         self.buttons["chat"].setAccessibleName("和" + window.pack.name + "聊聊天")
+
+        if "quiet" in actions:
+            attach(None, "quiet", QPushButton("安静陪我"), 32)
+            self.buttons["quiet"].setToolTip("安静陪伴半小时，不暂停提醒。再次点击可提前结束。")
 
         care = row(column)
         for key, label, state, color in CARE:
@@ -332,7 +338,10 @@ class CompanionPanel(AnchoredTool):
         super().resizeEvent(event)
         self.dismiss.setGeometry(self.width()-36, 10, 26, 26)
         self.message.setGeometry(142, 61, self.width()-154, 43)
-        self.buttons["chat"].setGeometry(142, 109, 116, 32)
+        width = (self.width()-166)//2 if "quiet" in self.buttons else 116
+        self.buttons["chat"].setGeometry(142, 109, width, 32)
+        if "quiet" in self.buttons:
+            self.buttons["quiet"].setGeometry(150+width, 109, width, 32)
 
     def dress(self, outfit):
         self._outfit = outfit
@@ -356,6 +365,11 @@ class CompanionPanel(AnchoredTool):
             self.actions[key]()
             self.refresh()
             return
+        if key == "quiet":
+            self._feedback_until = 0.
+            self.actions["quiet"](not self.actions["is_quiet"]())
+            self.refresh()
+            return
         if key == "roam":
             self.actions[key](self.buttons[key].isChecked())
             self.refresh()
@@ -366,7 +380,9 @@ class CompanionPanel(AnchoredTool):
     def _refresh_portrait(self):
         # Cache the full-size dressed drawing independently of desktop zoom.
         pose = ("idle", 0)
-        if "journal" in self.buttons and not self.focus.on and not self.life.need():
+        if "quiet" in self.buttons and self.actions["is_quiet"]():
+            pose = ("settle", 3)
+        elif "journal" in self.buttons and not self.focus.on and not self.life.need():
             manner = getattr(self.window.sm, "manner", None)
             if manner and manner.established:
                 if self.life.mood < 45:
@@ -389,6 +405,8 @@ class CompanionPanel(AnchoredTool):
         self._portrait = pose
 
     def refresh(self):
+        if "quiet" in self.buttons:
+            self.buttons["quiet"].setText("恢复日常" if self.actions["is_quiet"]() else "安静陪我")
         self._refresh_portrait()
         for b in self.supplies.values():
             b.refresh()
@@ -446,6 +464,11 @@ class CompanionPanel(AnchoredTool):
             return f"我陪你专心到 {time.strftime('%H:%M', time.localtime(self.focus.end))}。"
         if time.monotonic() < self._feedback_until:
             return self._feedback
+        if "quiet" in self.buttons and self.actions["is_quiet"]():
+            remaining = self.window.sm.quiet_company.manual_until - time.monotonic()
+            if remaining > 0:
+                return f"安静陪你 {math.ceil(remaining/60)} 分钟。提醒照常。"
+            return "你先忙，我在这儿安静歇会儿。"
         if self.window.ball.isVisible():
             return "球球，等我一下！"
         corner = getattr(self.window, "corner", None)
@@ -564,7 +587,8 @@ class CompanionPanel(AnchoredTool):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor("#fffaf0"))
             p.drawRoundedRect(QRectF(x, 16, 68, 22), 11, 11)
-            text(p, (x, 16, 68, 22), life.feeling, 12, "#91512e", True)
+            feeling = "安静陪伴" if "quiet" in self.buttons and self.actions["is_quiet"]() else life.feeling
+            text(p, (x, 16, 68, 22), feeling, 12, "#91512e", True)
         days = f"相伴第 {life.day_count()} 天  ·  {life.stage}"
         if self.supplies:
             days += f"  ·  {life.bond}"

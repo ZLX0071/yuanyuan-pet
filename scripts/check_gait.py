@@ -9,12 +9,13 @@ os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'src'))
 from PyQt6.QtCore import Qt,QPoint
-from PyQt6.QtGui import QPixmap,QImage
+from PyQt6.QtGui import QPixmap,QImage,QPainter
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtTest import QTest
 from yuanyuan.engine.pet_window import PetWindow
 from yuanyuan.engine.gait import Gait, _CONTACTS
 from yuanyuan.engine.carry import carry_frame
+from yuanyuan.engine.body_motion import paint_body
 from yuanyuan.engine.animator import StateMachine
 from yuanyuan.content.pack_loader import load_pack
 
@@ -296,6 +297,52 @@ if silk:
         slip = max(planted) - min(planted)
         print(clip, "前掌落地关键帧间漂移（115 点宽）", round(slip, 2))
         assert slip < (2.1 if clip == "walk" else .5), planted
+
+    # Test the complete dressed body including shoulder counter-motion and
+    # both loaded half steps. Compare the final contact strip, not just the
+    # input drawings. The front-paw centre is measured at native resolution.
+    for clip, distances in (("walk", (0, 5, 10, 15.5, 21)), ("run", (0, 19.5, 39, 49, 59))):
+        atlas = [decorate(QPixmap(str(path)), clip, i, garments)
+                 for i, path in enumerate(pack.states[clip].frame_paths)]
+        rig = Gait(sm)
+        planted = []
+        with patch.dict(sm.pixmaps, {clip: atlas}):
+            rig.switch("idle", "walk", 0, 1)
+            rig.clip = clip
+            for distance in distances:
+                rig.phase = distance/rig.STRIDE[clip]
+                pm, _ = rig.sample(1, 1)
+                frame = QImage(pm.size(), QImage.Format.Format_ARGB32_Premultiplied)
+                frame.fill(0)
+                p = QPainter(frame)
+                p.translate(242, 380)
+                try:
+                    assert paint_body(p, pm, clip, rig.contact_phase, rig.offset_x)
+                finally:
+                    p.end()
+                original = pm.toImage()
+                assert frame.copy(0, 322, 484, 58) == original.copy(0, 322, 484, 58)
+                for left in (95, 240):
+                    assert frame.copy(left, 195, 65, 67) != original.copy(left, 195, 65, 67)
+                xs = [x for x in range(224, 400) if frame.pixelColor(x, 364).alpha() > 100]
+                assert len(xs) > 30
+                planted.append((distance+rig.offset_x+(min(xs)+max(xs))/2)*115/484)
+        slip = max(planted)-min(planted)
+        assert slip < .3, (clip, planted)
+        print(clip, "穿衣五个承重姿势前掌漂移（115 点宽）", round(slip, 3))
+
+    # The far haunch should appear before the seated drawing changes,
+    # without touching the eyes, shirt front or the planted paws.
+    for name, target, fraction in (("rise", "walk", .515), ("settle", "sleep", .34)):
+        rig = Gait(sm)
+        rig.switch("idle", target, 0, 1)
+        t = fraction*rig.route[0].duration
+        pm = rig.sample(t, 1)[0].toImage()
+        with patch("yuanyuan.engine.gait.shift_weight", lambda current, *_: current):
+            old = rig.sample(t, 1)[0].toImage()
+        assert pm.copy(0, 16, 45, 59) != old.copy(0, 16, 45, 59)
+        assert pm.copy(54, 0, 61, 90) == old.copy(54, 0, 61, 90)
+        assert pm.copy(0, 83, 115, 7) == old.copy(0, 83, 115, 7)
 
     carried = [carry_frame(QPixmap(str(path)), "rise", i)
                for i, path in enumerate(pack.states["rise"].frame_paths)]

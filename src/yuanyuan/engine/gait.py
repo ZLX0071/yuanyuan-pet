@@ -4,7 +4,7 @@ import math
 from typing import NamedTuple
 
 from .inbetweens import half_step
-from .stance import DROWSY, articulate, key_at
+from .stance import DROWSY, articulate, key_at, shift_weight
 
 
 class Segment(NamedTuple):
@@ -24,8 +24,8 @@ class Segment(NamedTuple):
 # Interpolate the correction so a planted paw drifts less without jerking
 # the whole silhouette sideways when a sprite changes.
 _CONTACTS = {
-    "walk": ((0, 1), (10, -4), (21, -10), (37, -9), (57, -7), (80, -2),
-             (105, 5), (124, 9), (136, 10), (143, 7), (150, 4), (157, 2)),
+    "walk": ((0, 9), (10, .5), (21, -10), (37, -9), (57, -7), (80, -2),
+             (105, 5), (124, 9), (136, 10), (143, 7), (150, 6), (157, 7)),
     "run": ((0, -6), (39, 7), (59, 5), (81, 2), (98, 1), (116, -1),
             (137, -2), (158, -3), (177, -4), (195, -5), (214, -6), (235, -7)),
 }
@@ -178,12 +178,14 @@ class Gait:
                 else:
                     index = min(4, int(pos*5))
                 idx = index
-                if name == "pivot":
+                reverse_art = name == "pivot"
+                if reverse_art:
                     self.offset_x = -12 + 3*index
                     idx = 4-index
                     # The pivot art is the rise sequence in reverse.
                     if carrying and len(self.sm.pixmaps.get("carry_rise", ())) == 5:
                         frames, idx = self.sm.pixmaps["carry_rise"], index
+                        reverse_art = False
                 if index == 0:
                     # Keep the canonical frontal drawing even when heading
                     # left. The first lean still follows the intended turn.
@@ -194,6 +196,7 @@ class Gait:
                 pm = frames[idx]
                 if self.sm.subtle_motion:
                     pm = articulate(pm, adjustment)
+                    pm = shift_weight(pm, frames, name, pos, index, reverse_art)
                 return pm, face
             idx = max(0, int(elapsed / segment.duration * len(frames)))
             idx = min(len(frames)-1, idx)

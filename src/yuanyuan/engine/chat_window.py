@@ -173,6 +173,10 @@ class ChatWindow(QWidget):
         self.care_no = QPushButton()
         buttons.addWidget(self.care_yes)
         buttons.addWidget(self.care_no)
+        self.care_next = QPushButton("切换")
+        self.care_next.setAccessibleName("切换心情关心与明日约定")
+        self.care_next.hide()
+        buttons.addWidget(self.care_next)
         box.addLayout(buttons)
         self.care.hide()
         root.addWidget(self.view, 1)
@@ -309,7 +313,7 @@ class ChatWindow(QWidget):
         private = self.private_btn.isChecked()
         self.private_btn.setText("结束倾诉" if private else "本机倾诉")
         self.quick.setVisible(not self._online and not private)
-        self.notice_line.setText("仅本机回应，不存聊天、不记事。结束或关窗清空。" if private else
+        self.notice_line.setText("仅本机回应，关窗清空对话。约好回访才记感受词。" if private else
                                  "普通对话会发给 AI 并保存。聊私事可选「本机倾诉」。")
         self.notice_line.setVisible(private or (self._online and not self._sharing and not self.details_btn.isChecked()))
         self.mode.setVisible(not private)

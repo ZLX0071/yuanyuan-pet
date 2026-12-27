@@ -79,3 +79,29 @@ class Presence:
             return False
         # 不拿轮询暂停的时间充当离开证据。若恢复时已活动许久也不补打招呼。
         return duration >= 600 and idle <= 10
+
+
+class QuietCompany:
+    """Existing idle samples only. Never interpret a sampling gap as work."""
+    def __init__(self):
+        self.start = self.previous = None
+        self.manual_until = self.auto_until = 0.
+
+    def active(self, now):
+        return now < max(self.manual_until, self.auto_until)
+
+    def manual(self, on, now):
+        self.manual_until = now + 1800 if on else 0.
+        self.auto_until = 0.
+        self.start = None
+
+    def observe(self, idle, now):
+        if (not _valid(idle) or idle > 3 or self.previous is None
+                or not 0 <= now-self.previous <= 4):
+            self.start = None
+        self.previous = now
+        if _valid(idle) and idle <= 3:
+            if self.start is None:
+                self.start = now
+            if now - self.start >= 60:
+                self.auto_until = now + 30

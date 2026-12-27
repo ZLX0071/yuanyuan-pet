@@ -47,7 +47,8 @@ from yuanyuan.life.listening import Listening, LISTEN_STYLE
 from yuanyuan.engine.bowls import meal_frame
 from yuanyuan.engine.carry import carry_frame
 from yuanyuan.engine.visits import Visits
-from yuanyuan.sense.presence import idle_seconds
+from yuanyuan.sense.presence import idle_seconds, QuietCompany
+from yuanyuan.engine.continuity import Continuity
 from yuanyuan.engine.corner import LivingCorner, REQUESTS
 from yuanyuan.engine.corner_dialog import CornerDialog
 from yuanyuan.engine.journal_dialog import JournalDialog
@@ -142,6 +143,11 @@ def _make_tray(app: QApplication, actions: dict, reminders: ReminderScheduler,
     menu = QMenu()
     menu.addAction("打开陪伴面板").triggered.connect(lambda: actions["panel"]())
     if "journal" in actions:
+        company = menu.addAction("安静陪我 30 分钟")
+        def sync_company():
+            company.setText("恢复日常陪伴" if actions["is_quiet"]() else "安静陪我 30 分钟")
+        company.triggered.connect(lambda: actions["quiet"](not actions["is_quiet"]()))
+        menu.aboutToShow.connect(sync_company)
         menu.addAction("陪伴日记…").triggered.connect(actions["journal"])
     if "wardrobe" in actions:
         menu.addAction("缘缘的衣橱…").triggered.connect(actions["wardrobe"])
@@ -492,6 +498,22 @@ def _run(argv, app, log_file):
     shared = None
     listening = Listening()
     checkin = CheckIn(save) if supports_outfit else None
+    continuity = Continuity(evolution, checkin.clock) if checkin else None
+    company = QuietCompany() if checkin else None
+    sm.quiet_company = company
+    mood_card = False
+
+    def is_quiet():
+        return bool(company and company.active(time.monotonic()))
+
+    def quiet_company(on):
+        company.manual(on, time.monotonic())
+        if on:
+            reactions.stop()
+            visits.cancel()
+        elif sm.current == "dozy" and not focus.on:
+            sm.force("idle")
+
     private = False
     reactions = None
     preview = None
@@ -557,6 +579,7 @@ def _run(argv, app, log_file):
         listening.clear()
         reactions.stop()
         checkin.leave()
+        continuity.leave()
         private = on
         refresh_recall()
         chat_window.details_btn.setChecked(False)
@@ -571,16 +594,30 @@ def _run(argv, app, log_file):
         chat_window.edit.setFocus()
         show_checkin()
 
-    def show_checkin():
+    def show_checkin(*_, switch=False):
+        nonlocal mood_card
         w = chat_window
         if not checkin:
             return
         checkin.expire()
         item = checkin.offer or checkin.item
-        if shared or w.details_btn.isChecked() or not (item or checkin.failed):
+        card = continuity.card()
+        if shared or w.details_btn.isChecked() or not (item or checkin.failed or card):
             w.care.hide()
             return
-        if checkin.failed:
+        both = bool(card and (item or checkin.failed))
+        w.care_next.setVisible(both)
+        if switch and both:
+            mood_card = not mood_card
+        elif not both:
+            mood_card = bool(card)
+        elif checkin.offer:
+            mood_card = False
+        elif continuity.care.offer:
+            mood_card = True
+        if mood_card:
+            line, yes, no = card
+        elif checkin.failed:
             line = "存档写入或读取失败，本次暂停关心。请检查存档并重试清除。"
             yes, no = "", "重试清除"
         elif checkin.offer:
@@ -599,8 +636,28 @@ def _run(argv, app, log_file):
         w.care_no.setText(no)
         w.care.show()
 
+    def ask_local():
+        if shared or not continuity.care.ready():
+            show_checkin()
+            return
+        chat_window.private_btn.setChecked(True)
+        if not chat_window.isVisible():
+            chat_window.showNormal()
+            chat_window.raise_()
+            chat_window.activateWindow()
+            chat_window.edit.setFocus()
+        question = continuity.question()
+        if question:
+            chat_window.append("pet", question)
+        show_checkin()
+
     def accept_checkin():
-        if checkin.offer:
+        if mood_card:
+            if continuity.care.offer:
+                continuity.care.confirm()
+            elif continuity.care.ready():
+                ask_local()
+        elif checkin.offer:
             checkin.confirm()
         elif checkin.ready() and not shared:
             # Switch channels before showing anything specific, including the question.
@@ -614,13 +671,20 @@ def _run(argv, app, log_file):
         show_checkin()
 
     def decline_checkin():
-        if checkin.item or checkin.failed:
+        if mood_card:
+            continuity.declined = True
+            if continuity.care.offer:
+                continuity.care.leave()
+            else:
+                continuity.care.forget()
+        elif checkin.item or checkin.failed:
             checkin.forget()
         else:
             checkin.leave()
         show_checkin()
 
     if supports_outfit:
+        chat_window.care_next.clicked.connect(lambda: show_checkin(switch=True))
         chat_window.care_yes.clicked.connect(accept_checkin)
         chat_window.care_no.clicked.connect(decline_checkin)
         chat_window.details_btn.toggled.connect(show_checkin)
@@ -630,6 +694,7 @@ def _run(argv, app, log_file):
     def chat_closed():
         if checkin:
             checkin.leave()
+            continuity.leave()
             chat_window.care.hide()
         listening.clear()
         chat_window.private_btn.setChecked(False)
@@ -696,7 +761,25 @@ def _run(argv, app, log_file):
             chat_window.append("user", text)
         kind = follow_up = None
         disclosure = False
+        if from_window and checkin:
+            command = text.strip(" 。！!～~")
+            if command in ("我在忙", "我先忙一会儿", "安静陪我", "我忙完了", "恢复日常陪伴"):
+                on = command not in ("我忙完了", "恢复日常陪伴")
+                quiet_company(on)
+                listening.clear()
+                continuity.care.leave()
+                checkin.leave()
+                show_checkin()
+                chat_window.append("pet", "好，我安静陪你半小时。忙完跟我说一声就好。" if on else "好呀，又能一起玩啦。")
+                return
         if from_window and checkin and not shared:
+            local = continuity.listen(text) if private else None
+            if local:
+                listening.clear()
+                reactions.stop()
+                show_checkin()
+                chat_window.append("pet", local)
+                return
             result = checkin.answer(text) if private else None
             cancelled = checkin.incoming(text)
             show_checkin()
@@ -739,6 +822,9 @@ def _run(argv, app, log_file):
             line = ""
             if not msg and kind not in ("stop", "bring", "paw"):
                 response = listening.respond(text, evolution.journal if private or not ai_holder["provider"] else None)
+                if private and response.action == "cuddle":
+                    continuity.suggest(text)
+                    show_checkin()
                 kind = response.action or kind
                 line = response.line
                 disclosure = disclosure or response.disclosure
@@ -829,7 +915,7 @@ def _run(argv, app, log_file):
 
     def maybe_proactive(ev: str) -> None:
         """T4.5 主动搭话：特定感知事件低频触发，每日上限来自宠物包 personality.proactive"""
-        if private or shared or ai_holder["provider"] is None or silent["on"] or fullscreen["on"] or focus.on:
+        if is_quiet() or private or shared or ai_holder["provider"] is None or silent["on"] or fullscreen["on"] or focus.on:
             return
         if in_dnd(dnd_holder["cfg"], datetime.datetime.now()):  # P0-3：免打扰时段不主动说话
             return
@@ -853,8 +939,9 @@ def _run(argv, app, log_file):
                     return
                 msgs = [{"role": "system",
                          "content": build_system() + f"\n现在{context}。主动说一句话（15 字内），不要提问。"}]
-                reply, _ = provider.chat(msgs)
-                chat_q.put((epoch, reply))
+                if not is_quiet():
+                    reply, _ = provider.chat(msgs)
+                    chat_q.put((epoch, reply, True))
             except AIError:
                 pass
             finally:
@@ -1089,6 +1176,13 @@ def _run(argv, app, log_file):
         elif window.gait.route or not sm.play_gesture(key):
             bubble.show_text("等我坐好再试试吧。", 2)
 
+    def privacy_changed():
+        continuity.reload()
+        if visits.local_question:
+            visits.cancel()
+        refresh_recall(reset=True)
+        show_checkin()
+
     def open_journal():
         nonlocal diary
         if silent["on"]:
@@ -1097,7 +1191,7 @@ def _run(argv, app, log_file):
             window.corner.visits.cancel()
         if diary is None:
             diary = JournalDialog(evolution, sm)
-            diary.privacy_changed.connect(lambda: refresh_recall(reset=True))
+            diary.privacy_changed.connect(privacy_changed)
         diary.open_page()
 
     def remember_stroke():
@@ -1154,7 +1248,7 @@ def _run(argv, app, log_file):
 
         actions["available_gestures"] = sm.gestures
         actions.update(subtle_enabled=lambda: sm.subtle_motion, set_subtle=set_subtle)
-        actions.update(journal=open_journal, stroke=remember_stroke)
+        actions.update(journal=open_journal, stroke=remember_stroke, quiet=quiet_company, is_quiet=is_quiet)
         actions.update(drink=drink, wardrobe=open_wardrobe, workshop=open_workshop, gesture=gesture, corner=open_corner)
         def other_busy():
             return (panel.isVisible() or bubble.isVisible()
@@ -1547,7 +1641,7 @@ def _run(argv, app, log_file):
     dnd_holder = {"cfg": load_config(PROJ_ROOT / "data" / "config.json").get("dnd")}  # P0-3 免打扰
 
     def quiet_for_visits():
-        return (in_dnd(dnd_holder["cfg"], datetime.datetime.now())
+        return (is_quiet() or in_dnd(dnd_holder["cfg"], datetime.datetime.now())
                 or QApplication.activeModalWidget() is not None
                 or QApplication.activePopupWidget() is not None)
 
@@ -1566,6 +1660,8 @@ def _run(argv, app, log_file):
 
     if visits:
         visits.checkin = checkin.welcome
+        visits.continuity = continuity
+        visits.open_local = ask_local
 
     def sense_tick() -> None:
         nonlocal pending_focus, retry_after, next_presence
@@ -1584,13 +1680,14 @@ def _run(argv, app, log_file):
                     aggregator.feed(kind, t)
             except queue.Empty:
                 pass
-        if checkin and (checkin.offer or checkin.item):
+        if checkin and (checkin.offer or checkin.item or continuity.care.offer or continuity.care.item):
             # Expire even while closed. Repaint only on a time boundary.
             instant = checkin.clock()
             hour = (instant.date(), instant.hour)
             if getattr(sense_tick, "care_hour", None) != hour:
                 sense_tick.care_hour = hour
                 checkin.expire()
+                continuity.care.expire()
                 if chat_window.isVisible():
                     show_checkin()
         if chat_window.isVisible() and supports_outfit:
@@ -1610,7 +1707,9 @@ def _run(argv, app, log_file):
             pass
         try:
             while True:
-                epoch, reply = chat_q.get_nowait()
+                epoch, reply, *proactive = chat_q.get_nowait()
+                if proactive and (is_quiet() or focus.on or silent["on"] or fullscreen["on"]):
+                    continue
                 if epoch != chat_epoch or shared:
                     continue
                 last_reply["text"] = reply
@@ -1628,7 +1727,9 @@ def _run(argv, app, log_file):
             next_presence = now + 1
             settings = window.corner.settings
             enabled = settings.mode != "off" and (settings.visits or settings.welcome)
-            visits.observe(idle_seconds() if enabled else None, now)
+            idle = idle_seconds() if enabled else None
+            company.observe(idle, now)
+            visits.observe(idle, now)
         for ev in aggregator.poll(now):
             # The local welcome also handles a sleeping pet. Never greet twice
             # or forward that presence event to the proactive chat provider.

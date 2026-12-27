@@ -13,6 +13,9 @@ class Visits:
         self.home, self.pet, self.life = home, home.pet, home.life
         self.quiet, self.say, self.dismiss, self.respond = quiet, say, dismiss, respond
         self.checkin = None
+        self.continuity = None
+        self.open_local = None
+        self.local_question = False
         self.presence = Presence()
         self.here = False
         self.welcome_until = self.next_invite = self.next_welcome = 0.
@@ -68,6 +71,11 @@ class Visits:
         if (not settings.visits or elapsed < self.life.visit_delay or now < self.next_invite
                 or self.life.need() or self.home.asking):
             return False
+        if self.continuity and self.continuity.due() and now >= self.next_welcome:
+            self.next_invite = now + 3600
+            self.next_welcome = now + 15*60
+            self.pet.return_home("welcome")
+            return True
         can_play = (settings.toy and settings.autoplay and self.life.mood >= 45
                     and self.life.hunger >= 40 and self.life.hydration >= 35)
         play = can_play and (self.last == "cuddle" or (not self.last and self.life.mood >= 70))
@@ -109,6 +117,7 @@ class Visits:
             self.last = purpose
 
     def stop(self):
+        self.local_question = False
         if self.chatting:
             self.chat.finish()
         elif self.line:
@@ -151,8 +160,10 @@ class Visits:
                 self.pet.sm._start_gesture("thanks", now)
             elif self.offer == "welcome":
                 self.line = "终于等到你啦，点我抱抱！" if close else "欢迎回来！点我摸摸头吧。"
-                if self.checkin:
-                    self.line = self.checkin() or self.line
+                event = self.checkin() if self.checkin and self.home.settings.welcome else None
+                question = self.continuity.welcome() if not event and self.continuity else None
+                self.local_question = bool(question)
+                self.line = event or question or self.line
                 sm = self.pet.sm
                 if not sm.manner.established or not sm._start_gesture("greet", now):
                     sm._start_gesture("wave", now)
@@ -172,6 +183,10 @@ class Visits:
             return False
         if not self.allowed() or time.monotonic() >= self.expires:
             self.cancel()
+            return True
+        if self.local_question and self.open_local:
+            self.stop()
+            self.open_local()
             return True
         kind = self.offer
         chat = self.chat if self.chatting else None

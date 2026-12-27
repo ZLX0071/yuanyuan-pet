@@ -5,6 +5,8 @@ from copy import copy
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+from .aftercare import KEY as CARE_KEY
+
 KEY = "companion_journal.v1"
 LABELS = {
     "pet": "摸摸头", "stroke": "轻抚脸颊", "play_ball": "玩球", "shake": "握手",
@@ -127,8 +129,13 @@ class Journal:
                 draft._replies[day] = draft._replies.get(day, 0) + 1
         return draft
 
-    def _commit(self, data):
-        self._save.set(KEY, data)
+    def _commit(self, data, *, forget_day=None, clear_care=False):
+        # Privacy changes and cancellation must survive a crash together.
+        care = self._save.get(CARE_KEY)
+        if care is not None and (clear_care or (forget_day and _mapping(care).get("day") == forget_day)):
+            self._save.set_many({KEY: data, CARE_KEY: None})
+        else:
+            self._save.set(KEY, data)
         self._manner_cache = None
         self.enabled = data["enabled"]
         self._days, self._replies = data["days"], data["replies"]
@@ -137,7 +144,7 @@ class Journal:
     def set_enabled(self, on):
         if type(on) is not bool or self.enabled == on:
             return False
-        return self._commit({**self.data, "enabled": on})
+        return self._commit({**self.data, "enabled": on}, clear_care=not on)
 
     def forget(self, day):
         if isinstance(day, date):
@@ -147,11 +154,11 @@ class Journal:
             return False
         del data["days"][day]
         data["replies"].pop(day, None)
-        return self._commit(data)
+        return self._commit(data, forget_day=day)
 
     def clear(self):
         # 即使可见记录为空，也覆盖库中可能尚未清掉的过期数据。
-        return self._commit({"enabled": self.enabled, "days": {}, "replies": {}})
+        return self._commit({"enabled": self.enabled, "days": {}, "replies": {}}, clear_care=True)
 
     @property
     def manner(self):

@@ -107,6 +107,7 @@ def exercise():
         chat.close()
         assert not view()
         now += timedelta(days=1)
+        original_quiet = visits.quiet
         visits.quiet = lambda: False
         visits.here = True
         pet.sm.roaming = True
@@ -164,13 +165,135 @@ def exercise():
         chat.care_no.click()
         assert not save.get(KEY)
         print("通过：本机约定、拒绝与取消、静默、无细节迎接、单次本机追问、普通联网隔离与跳过")
+        from yuanyuan.life.aftercare import KEY as MOOD
+        from yuanyuan.engine.continuity import INVITE as HELLO
+        from yuanyuan.sense.presence import QuietCompany
+        from PyQt6.QtCore import Qt
+        visits.quiet = original_quiet
+        chat.close()
+        pet.actions["panel"]()
+        panel.setFixedWidth(320)
+        panel.buttons["quiet"].click()
+        assert "提醒照常" in panel.status() and pet.actions["is_quiet"](), (panel.status(),pet.actions["is_quiet"]())
+        assert panel.buttons["quiet"].geometry().right() < panel.width()
+        if len(sys.argv) > 1:
+            assert panel.grab().save(str(Path(sys.argv[1])/"still.png"))
+        panel.buttons["quiet"].click()
+        assert not pet.actions["is_quiet"]()
+        panel.hide()
+        pet.actions["chat"]()
+        chat.resize(350, 480)
+        chat.private_btn.click()
+        chat.reactions_btn.click()
+        send("同事说我最近压力很大")
+        assert not chat.care.isVisible()
+        send("我今天有点累")
+        assert chat.care.isVisible() and "疲惫" in chat.care_text.text() and not save.get(MOOD)
+        grab("ask")
+        chat.care_no.click()
+        send("我有点难过")
+        assert not chat.care.isVisible()
+        chat.close()
+        pet.actions["chat"]()
+        chat.private_btn.click()
+        send("我最近压力很大")
+        assert "压力" in chat.care_text.text()
+        chat.care_yes.click()
+        assert save.get(MOOD) == {"day": now.date().isoformat(), "kind":"stress", "shown":False}
+        send("我在忙")
+        assert pet.actions["is_quiet"]()
+        grab("quiet")
+        chat.close()
+        now += timedelta(days=2)
+        pet.sm.note_interaction()
+        pet.sm.force("idle")
+        pet.gait.route.clear()
+        bubble.hide()
+        visits.here = True
+        welcome()
+        assert not visits.line and not save.get(MOOD)["shown"]
+        sm = pet.sm
+        sm._last_interaction -= 10
+        sm._last_auto -= 10
+        sm._tick()
+        assert sm.current == "dozy"
+        assert not pet.focus.on
+        pet.actions["chat"]()
+        send("我忙完了")
+        assert not pet.actions["is_quiet"]() and len(calls) == 1
+        chat.close()
+        sm.force("idle")
+        pet.gait.route.clear()
+        bubble.hide()
+        visits.here = True
+        with patch.object(app, "in_dnd", return_value=True):
+            welcome()
+            assert not visits.line and not save.get(MOOD)["shown"]
+        welcome()
+        assert visits.line == HELLO and "压力" not in bubble._label.text() and save.get(MOOD)["shown"]
+        QTest.mouseClick(pet, Qt.MouseButton.LeftButton)
+        assert chat.isVisible() and chat.private_btn.isChecked() and "前天" in view() and "压力" in view()
+        assert not save.get(MOOD) and not visits.offer
+        send("还是那样")
+        assert "缓过来" in view()
+        grab("follow")
+        chat.close()
+        pet.actions["chat"]()
+        assert "压力" not in view() and not chat.care.isVisible()
+        chat.private_btn.click()
+        send("我有点难过")
+        chat.care_yes.click()
+        assert save.get(MOOD)["kind"] == "blue"
+        send("我已经好多了")
+        assert not save.get(MOOD)
+        chat.close()
+        pet.actions["chat"]()
+        chat.private_btn.click()
+        send(plan)
+        chat.care_yes.click()
+        send("我今天有点累")
+        assert chat.care_next.isVisible()
+        chat.care_yes.click()
+        assert save.get(KEY) and save.get(MOOD)
+        chat.care_next.click()
+        assert chat.care_no.text() == "取消约定"
+        chat.care_no.click()
+        assert not save.get(KEY) and save.get(MOOD)
+        chat.close()
+        pet.actions["journal"]()
+        from yuanyuan.engine.journal_dialog import JournalDialog
+        diary = find(JournalDialog)
+        diary.toggle_memory()
+        assert not save.get(MOOD) and not life.journal.enabled
+        diary.hide()
+        pet.actions["chat"]()
+        chat.private_btn.click()
+        send("我有点难过")
+        assert not chat.care.isVisible()
+        assert len(calls) == 1 and "难过" not in str(save.get("chat_history"))
+        print("通过：本机倾诉、拒绝、桌面脱敏、点击转本机、安静陪伴、好转清除、双约定与暂停")
+        work = QuietCompany()
+        for t in range(60):
+            work.observe(1, t)
+        assert not work.active(59)
+        work.observe(2, 60)
+        assert work.active(60) and not work.active(90)
+        work.observe(1, 340)
+        assert not work.active(340)
+        work.manual(True, 341)
+        assert work.active(2140) and not work.active(2141)
+        work.manual(False, 400)
+        for t in range(401, 600):
+            work.observe(None if t%5 == 0 else 0., t)
+        assert not work.active(600)
+        print("通过：持续活动、采样中断、自动安静恢复和手动半小时边界")
         qt.aboutToQuit.emit()
         return 0
 
     cfg = dict(DEFAULT_CONFIG, api_key="test", model="test", base_url="https://example.invalid/v1")
     with patch.object(QApplication, "exec", staticmethod(drive)), patch.object(QSystemTrayIcon, "showMessage"), \
             patch.object(app.ForegroundPoller, "is_fullscreen", return_value=False), \
-            patch.object(app, "load_ai_config", return_value=cfg), \
+            patch.object(app, "in_dnd", return_value=False), patch.object(app, "load_ai_config", return_value=cfg), \
             patch("socket.getaddrinfo", return_value=[(0, 0, 0, "", ("8.8.8.8", 443))]), \
             patch("urllib.request.OpenerDirector.open", side_effect=transport):
         with patch.object(app, "CheckIn", lambda db: CheckIn(db, clock)):
@@ -188,4 +311,4 @@ if __name__ == "__main__":
             logs = list((Path(folder) / "data/logs").glob("*.log"))
             for path in logs:
                 content = path.read_text(encoding="utf-8")
-                assert not any(v in content for v in ("Traceback", "给客户汇报", "不太顺利"))
+                assert not any(v in content for v in ("Traceback", "给客户汇报", "不太顺利", "我最近压力很大", "我今天有点累"))

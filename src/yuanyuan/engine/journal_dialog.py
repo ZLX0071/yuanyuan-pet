@@ -251,13 +251,16 @@ class JournalDialog(QDialog):
             self.report("设置未保存，请检查存档后重试。")
             return
         self.privacy_changed.emit()
-        self.message.hide()
+        if journal.enabled:
+            self.message.hide()
+        else:
+            self.report("记忆已暂停，待办的心情回访也已取消。")
         self.refresh(keep=True)
 
     def ask(self, day):
         self.confirm_snapshot = self.life.journal.data
         self.pending = day
-        what = "全部日记和习惯" if day is None else day + " 的整篇日记"
+        what = "全部日记、习惯和心情回访" if day is None else day + " 的整篇日记和当天约好的心情回访"
         self.question.setText("删除" + what + "？此操作无法撤销。")
         self.message.hide()
         self.confirm.show()

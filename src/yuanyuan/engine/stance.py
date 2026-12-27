@@ -5,6 +5,8 @@ from math import sin, pi
 from PyQt6.QtCore import QRectF
 from PyQt6.QtGui import QImage, QPainter, QPixmap
 
+from .portrait import _fade
+
 # Time, centre of the eyes, left flank and bottom of the rigid head.
 # Give the large changes (sit -> raised paw, sit -> bow) more travel time.
 _RISE = ((0., 251, 118, 121, 190), (.17, 267, 118, 118, 190),
@@ -16,8 +18,7 @@ _SETTLE = ((0., 251, 118, 121, 190), (.16, 275, 118, 115, 189),
 DROWSY = .035 + .93*_SETTLE[3][0]
 
 
-def key_at(name, t):
-    """Return a drawing and its signed displacement towards its neighbour."""
+def _interval(name, t):
     keys = _SETTLE if name == "settle" else _RISE
     # Hold the frontal key through the direction swap. Both directions must
     # render the very same bow, eye highlights and off-centre accessories.
@@ -25,6 +26,13 @@ def key_at(name, t):
     left = max(0, min(3, bisect_right(keys, (t, float("inf"))) - 1))
     a, b = keys[left:left+2]
     u = (t-a[0])/(b[0]-a[0])
+    return keys, left, u
+
+
+def key_at(name, t):
+    """Return a drawing and its signed displacement towards its neighbour."""
+    keys, left, u = _interval(name, t)
+    a, b = keys[left:left+2]
     index = left + (u >= .5)
     v = u - (index-left)
     dx, dy, flank = ((b[i]-a[i])*v for i in (1, 2, 3))
@@ -60,9 +68,9 @@ def articulate(pm, adjustment):
     y1 = round(floor*h/380)
     head = QRectF(0, 0, w, y0-dy*h/380)
     p.drawImage(head.translated(dx*w/484, dy*h/380), source, head)
-    step = max(1, round(3*h/380))
-    for y in range(y0, y1, step):
-        bottom = min(y1, y+step)
+    # A one-pixel strip avoids stair steps on the collar and the ear.
+    for y in range(y0, y1):
+        bottom = y+1
         a, b = (y-y0)/(y1-y0), (bottom-y0)/(y1-y0)
         u = (a+b)*.5
         weight = 1-u*u*(3-2*u)
@@ -78,3 +86,54 @@ def articulate(pm, adjustment):
     p.end()
     result.setDevicePixelRatio(pm.devicePixelRatio())
     return QPixmap.fromImage(result)
+
+
+def shift_weight(pm, frames, name, t, index, reversed_art):
+    """Load the haunch before the head changes view, never mixing two faces.
+
+    The tail rotates out from behind the near ear. Only the current
+    drawing supplies the face, legs and the grip on the ball.
+    """
+    _, left, u = _interval(name, t)
+    # The three-quarter pose still has a concealed tail. Unfold the
+    # far silhouette behind it while the head stays in the previous view.
+    if index != left or u < .10 or left != (1 if name == "settle" else 2):
+        return pm
+    other = left+1
+    donor = frames[4-other if reversed_art else other]
+    if donor.size() != pm.size() or donor.devicePixelRatio() != pm.devicePixelRatio():
+        return pm
+    image = pm.toImage().convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    image.setDevicePixelRatio(1)
+    w, h = image.width(), image.height()
+    far = donor.toImage()
+    far.setDevicePixelRatio(1)
+    back = QImage(w, h, image.format())
+    back.fill(0)
+    p = QPainter(back)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    p.scale(w/484, h/380)
+    # Grow from the base of the spine. Tuck the tail in behind the hip
+    # until it clears the ear. Keep the paws from the nearer drawing.
+    v = (u-.10)/.40
+    v = v*v*(3-2*v)
+    root = 202
+    p.translate(root, 284)
+    p.scale(.28+.72*v, .35+.65*v)
+    # Fold into the seated thigh instead of ending in a translucent stub.
+    p.drawImage(QRectF(-root, -284, 484, 239), far, QRectF(0, 0, w, 239*h/380))
+    p.translate(0, -45)
+    p.shear(.71, 0)
+    p.drawImage(QRectF(-root, 0, 484, 141), far, QRectF(0, 239*h/380, w, 141*h/380))
+    p.resetTransform()
+    p.scale(w/484, h/380)
+    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+    for ramp in [((187, 205), (224, 203)), ((0, 317), (0, 348))]:
+        p.fillRect(0, 0, 484, 380, _fade(*ramp))
+    p.end()
+    p = QPainter(image)
+    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOver)
+    p.drawImage(0, 0, back)
+    p.end()
+    image.setDevicePixelRatio(pm.devicePixelRatio())
+    return QPixmap.fromImage(image)

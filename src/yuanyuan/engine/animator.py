@@ -34,6 +34,7 @@ class StateMachine(QObject):
         self._locked = False  # 拖拽中：只允许 drag_end
         self.roaming = True
         self.idle_action = None
+        self.quiet_company = None
         self._last_auto = 0.0
         self.focus = None     # FocusTimer（M4.5 专注陪伴）：非 None 且 on 时不做自动决策
         self.gestures = available_gestures(pack, pixmaps)
@@ -150,7 +151,9 @@ class StateMachine(QObject):
     def on_sense(self, name: str) -> None:
         """感知事件（聚合器产出，主线程调用）→ 匹配宠物包里的 sense 行为"""
         if self.focus is not None and self.focus.on:
-            return  # 专注模式不打扰
+            return
+        if self.quiet_company and self.quiet_company.active(time.monotonic()):
+            return
         now = time.monotonic()
         if self.gesturing or self._behavior_until is not None or not self._dwell_ok(now):
             return
@@ -187,6 +190,10 @@ class StateMachine(QObject):
             return  # 专注模式：安静陪坐，不做自动决策（点击/拖拽等事件不受限）
         if self._behavior_until is not None or not self._dwell_ok(now):
             return  # 最短停留期内不做自动决策
+        if self.quiet_company and self.quiet_company.active(now):
+            if self.current == "idle" and now-self._last_interaction > 5 and "dozy" in self.pixmaps:
+                self._transition("dozy")
+            return
         if (self.idle_action and self.current in ("idle", "hungry", "dozy", "sleep")
                 and self.idle_action(self._last_interaction, now - self._last_interaction)):
             return
