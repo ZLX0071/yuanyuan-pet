@@ -110,6 +110,17 @@ with patch('time.monotonic',lambda:now):
     step(16)
     QTest.mouseDClick(pet,Qt.MouseButton.LeftButton,pos=QPoint(48,40))
     assert sm.current=='walk'
+    if silk:
+        step(18)
+        old_direction = pet._walk_dir
+        pet.move(600 if old_direction > 0 else 80, pet.y())
+        origin = pet.pos()
+        QTest.mouseDClick(pet, Qt.MouseButton.LeftButton, pos=QPoint(48, 40))
+        assert pet._walk_dir == -old_direction and pet.gait.route[0].name == "pivot"
+        step(10)
+        assert pet.pos() == origin
+        step(15)
+        assert (pet.x()-origin.x())*old_direction < 0
     print('✓ 起步、累计距离、原地停步、调头、跟随目光、追球衔接、拖动打断、跑回窝、唤醒与双击')
 # Check actual sampled frames separately from the distance counter below.
 if silk:
@@ -143,6 +154,68 @@ if silk:
                     fore = (int(220*w/484), top, w//2, h-top)
                     assert depth.copy(*fore) == flat.copy(*fore)
     print("✓ 六个交叉姿势独立轮廓、前掌承重、叼球与上身保护")
+
+    from yuanyuan.engine.outfit import Outfit, decorate
+    from yuanyuan.engine.stance import key_at
+
+    # Verify continuous bends against the actual decorated, high-DPI atlas.
+    # Every contact strip must remain identical to the selected drawing.
+    garments = Outfit("bow", "bell", "berry", "sailor", "lake")
+    for clip in ("rise", "settle", "pivot"):
+        dressed = []
+        for i, path in enumerate(pack.states[clip].frame_paths):
+            pm = decorate(QPixmap(str(path)), clip, i, garments)
+            pm.setDevicePixelRatio(2)
+            dressed.append(pm)
+        with patch.dict(sm.pixmaps, {clip: dressed}):
+            rig = Gait(sm)
+            if clip == "pivot":
+                rig.reverse(0, 1)
+            else:
+                rig.switch("idle", "sleep" if clip == "settle" else "walk", 0, -1)
+            duration = rig.route[0].duration
+            seen = set()
+            for tick in range(36):
+                fraction = tick / 36
+                pm, face = rig.sample(fraction*duration, -1)
+                idx, _ = key_at(clip, 1-fraction if clip == "pivot" else fraction)
+                if not idx:
+                    assert face == 1
+                base = dressed[4-idx if clip == "pivot" else idx].toImage()
+                image = pm.toImage()
+                assert image.devicePixelRatio() == 2
+                assert image.copy(0, 355, 484, 25) == base.copy(0, 355, 484, 25)
+                assert not any(image.pixelColor(x, y).alpha() for x in range(484)
+                               for y in (0, 379)), (clip, tick)
+                seen.add(hash(image.constBits().asstring(image.sizeInBytes())))
+            assert len(seen) >= 30, (clip, len(seen))
+            sm.subtle_motion = False
+            assert rig.sample(.45*duration, 1)[0].cacheKey() in {p.cacheKey() for p in dressed}
+            sm.subtle_motion = True
+
+    for old, pending, target, elapsed in (
+        ("idle", "walk", "idle", .16), ("walk", "idle", "walk", .21),
+        ("walk", "sleep", "walk", .48), ("sleep", "walk", "sleep", .22),
+        ("idle", "dozy", "sleep", .31), ("dozy", "sleep", "idle", .07),
+    ):
+        rig = Gait(sm)
+        rig.switch(old, pending, 0, -1)
+        before, face = rig.sample(elapsed, -1)
+        rig.switch(pending, target, elapsed, -1)
+        after, direction = rig.sample(elapsed, -1)
+        assert direction == face and before.toImage() == after.toImage(), (old, pending, target)
+        rig.switch(target, "drag", elapsed, 1)
+        assert not rig.route
+    print("✓ 2× 穿搭起身、转身、坐卧与接地，六种中断原姿折返、关停回退")
+
+    with patch.dict(sm.__dict__, current="dozy", _frame_t0=0.):
+        with patch("time.monotonic", return_value=3.):
+            rig = Gait(sm)
+            closed, _ = rig.sample(3., 1)
+            assert closed.cacheKey() == frames["dozy"][1].cacheKey()
+            rig.switch("dozy", "idle", 3., 1)
+            assert rig.sample(3., 1)[0].toImage() == closed.toImage()
+    print("✓ 闭眼打盹唤醒从上一帧开始，不先睁眼再闭眼")
 
     def expanded(gait, clip):
         gait.switch("idle", "walk", 0, 1)

@@ -226,6 +226,29 @@ def exercise():
             assert "未保存" in chat.reaction_status.text()
             assert not save.get("chat_history") and not app.pending_notes(save)
             print("通过：开关持久化、只读失败仍停止、本地不留聊天记录")
+            from yuanyuan.life.chat_cues import offline_line
+            chat.reactions_btn.click()
+            chat.reactions_btn.click()
+            assert not chat.reactions_btn.property("on") and save.get(KEY) is False
+            for style in ("pet", "play_ball", "shake"):
+                days = {(date.today()-timedelta(days=i)).isoformat(): {style: 1}
+                        for i in range(14, 32)}
+                save.set(JOURNAL, {"days": days})
+                life.journal = Journal(save)
+                chat.view.clear()
+                for text, intent in (("我回来了", "greet"), ("我很开心", "celebrate"),
+                                     ("来握个手", "paw"), ("今天有点累", "cuddle"),
+                                     ("先停一下", "stop")):
+                    send(text)
+                    if intent == "celebrate":
+                        grab(chat, "offline-" + style)
+                    assert chat.view.toPlainText().endswith(offline_line(intent, life.journal)), (style, text)
+                assert not visits.chatting and not save.get("chat_history")
+                life.journal.set_enabled(False)
+                assert not life.journal.enabled
+                send("你好")
+                assert chat.view.toPlainText().endswith(offline_line("greet"))
+            print("通过：离线窗口三种性格、安慰和停止优先、关闭动作不改变语气、暂停恢复默认")
         qt.aboutToQuit.emit()
         return 0
 

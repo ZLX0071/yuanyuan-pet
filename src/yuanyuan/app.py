@@ -547,7 +547,7 @@ def _run(argv, app, log_file):
             show_checkin()
             threading.Thread(target=shared_worker, args=(shared,), daemon=True).start()
             chat_window.view.clear()
-            chat_window.append("pet", "这次聊天里，我可以想起这段小事啦。想聊点什么？")
+            chat_window.append("pet", "这次只带上你刚才看到的提示。想聊点什么？")
             refresh_recall()
 
     def set_private(on):
@@ -749,11 +749,11 @@ def _run(argv, app, log_file):
                 reactions.stop()
                 reactions.start(scene)
                 if private or not ai_holder["provider"]:
-                    msg = "你来啦！我一直在等你。" if scene == "greet" else "我也跟着你开心起来啦！"
+                    msg = offline_line(scene, evolution.journal)
             elif kind == "stop":
                 reactions.stop()
                 if not disclosure or private or not ai_holder["provider"]:
-                    msg = line or offline_line(kind)
+                    msg = line or offline_line(kind, evolution.journal)
             elif kind:
                 reactions.start(kind)
             elif shared and reactions.enabled and replay(text):
@@ -765,7 +765,7 @@ def _run(argv, app, log_file):
                 if line:
                     msg = line
                 elif kind:
-                    msg = offline_line(kind)
+                    msg = offline_line(kind, evolution.journal)
                 elif private:
                     msg = "嗯，我在听。你最想让我听到的是哪部分？"
         else:
@@ -790,11 +790,13 @@ def _run(argv, app, log_file):
                 key, msg = choices[command]
                 if key in ("walk", "home") or key in (pack.life_interactions or {}) or key == "pet":
                     actions[key]()
+                    if supports_outfit and from_window:
+                        msg = offline_line(key, evolution.journal)
                 else:
                     msg = "我还没学会这个动作。"
             elif command in ("你好", "缘缘", "我回来了"):
                 sm.force(pack.startup_state or pack.default_state, 3)
-                msg = "你回来啦！我一直在等你。"
+                msg = offline_line("hello", evolution.journal if supports_outfit and from_window else None)
             else:
                 msg = "我现在只听得懂本地口令。试试「玩球」「握手」「散步」「晚安」或「记一下 买狗粮」。"
             if chat_window.isVisible():

@@ -26,6 +26,12 @@ _HABIT = {
     "shake": "我最近最喜欢和你握手。",
     "pet": "我最近最喜欢你摸摸我的头。",
 }
+# 语气仅描述说话方式，不能暗示主人喜欢什么，也不与近期活动偏好竞争。
+_TONE = {
+    "pet": "闲聊语气：亲昵，偶尔撒个娇。",
+    "play_ball": "闲聊语气：轻快，带点俏皮。",
+    "shake": "闲聊语气：乖巧，认真接话。",
+}
 _AGES = {"今天": 0, "昨天": 1, "前天": 2, "昨日": 1, "今日": 0}
 _RECENT = ("这几天", "近七天", "最近一周", "最近七天", "最近7天", "最近")
 _WHO = r"(?:我们俩?|咱们|我和你|你和我|我俩|你|我|缘缘)?"
@@ -35,8 +41,16 @@ _HABIT_Q = re.compile(r"(?:最近|现在|平时)?(?:你|缘缘)?(?:最近|现在
                       r"|(?:有|有什么|养成了什么)?(?:什么)?(?:小)?(?:习惯|偏好)(?:是什么)?)")
 
 
+def chat_style(journal: Journal | None) -> str:
+    """与招呼动作共用门槛。关闭记忆立即退回原来的说话方式。"""
+    if not journal or not journal.enabled:
+        return ""
+    manner = journal.manner
+    return manner.style if manner.established and manner.style in _TONE else ""
+
+
 def shared_hint(journal: Journal | None) -> str:
-    """仅含昨日一件事及当前偏好。不复用本地回答、输入或日记任意字符串。"""
+    """昨日一件事、近期偏好和闲聊语气。预览与主动分享使用完全相同的固定短句。"""
     if not journal or not journal.enabled:
         return ""
     yesterday = (diary._today() - timedelta(days=1)).isoformat()
@@ -49,7 +63,9 @@ def shared_hint(journal: Journal | None) -> str:
     counts = {key: row.get(key, 0) for key in events}
     counts["pet"] += row.get("stroke", 0)
     event = max(counts, key=counts.get)
-    return (events[event] if counts[event] else "") + _HABIT.get(journal.preference, "")
+    memory = (events[event] if counts[event] else "") + _HABIT.get(journal.preference, "")
+    tone = _TONE.get(chat_style(journal), "")
+    return "\n".join(part for part in (memory, tone) if part)
 
 
 def local_reply(journal: Journal | None, text: str) -> str | None:

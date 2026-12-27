@@ -128,6 +128,44 @@ def check(path, clock):
         assert learned.set_enabled(True) and learned.manner == usual
         assert learned.forget(day(4)) and learned.manner.days == 17
         assert learned.clear() and not learned.manner.style
+    from types import SimpleNamespace
+    from yuanyuan.life.stats import Evolution
+    pack = SimpleNamespace(path=Path("yuanyuan-silk"), growth_stages=[],
+                           life_interactions={k: {"mood": 6} for k in ("shake", "play_ball", "pet")})
+    for kind in pack.life_interactions:
+        old = {day(a): {kind: 1} for a in range(14, 32)}
+        learned = load(old)
+        assert learned.preference is None and learned.favorite == kind
+        life = Evolution(pack, db)
+        life.mood = 21
+        with patch.object(db, "set_many", side_effect=OSError("disk full")):
+            try:
+                life.do(kind)
+            except OSError:
+                pass
+            else:
+                raise AssertionError("expected rollback")
+        assert life.mood == 21 and day(0) not in life.journal.days
+        life.do(kind)
+        assert 24 < life.mood <= 27
+        assert life.mood == db.get("stats")["mood"]
+        life = Evolution(pack, db)
+        life.mood = 21
+        life.do(kind)
+        assert life.mood == 24
+        clock.return_value = TODAY + timedelta(days=1)
+        life.do(kind)
+        assert life.mood > 27
+        clock.return_value = TODAY
+        assert life.journal.set_enabled(False)
+        assert not life.journal.favorite
+        life.mood = 55
+        life.do(kind)
+        assert life.mood == 61 and life.feeling == "自在放松"
+    clash = load({**{day(a): {"pet": 2} for a in range(10, 32)},
+                  day(0): {"shake": 2}, day(1): {"shake": 2}})
+    assert clash.manner.style == "pet" and clash.favorite == "shake"
+    print("通过：长期偏好回退、近期变化优先、每天首次心情恢复与跨重启回滚")
     changed = load({day(a): {"shake" if a < 14 else "pet": 1} for a in range(28)})
     assert changed.manner.style == "shake"
     print("通过：42 天表达、跨日学习、淡化、转变、暂停、只读与重启")

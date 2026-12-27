@@ -177,6 +177,8 @@ class CompanionPanel(AnchoredTool):
                          Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.window, self.life, self.actions, self.focus = window, life, actions, focus
+        self._outfit = None
+        self._portrait = ('idle', 0)
         self.hero = sprite(window.pack, 'idle')
         self.buttons = {}
         self._feedback_until = 0.0
@@ -333,7 +335,9 @@ class CompanionPanel(AnchoredTool):
         self.buttons["chat"].setGeometry(142, 109, 116, 32)
 
     def dress(self, outfit):
-        self.hero = sprite(self.window.pack, "idle", outfit)
+        self._outfit = outfit
+        self._portrait = None
+        self._refresh_portrait()
         for key, _, state, _ in CARE:
             self.buttons[key].pm = sprite(self.window.pack, state, outfit)
             self.buttons[key].update()
@@ -359,7 +363,33 @@ class CompanionPanel(AnchoredTool):
         self.hide()
         QTimer.singleShot(0, self.actions[key])
 
+    def _refresh_portrait(self):
+        # Cache the full-size dressed drawing independently of desktop zoom.
+        pose = ("idle", 0)
+        if "journal" in self.buttons and not self.focus.on and not self.life.need():
+            manner = getattr(self.window.sm, "manner", None)
+            if manner and manner.established:
+                if self.life.mood < 45:
+                    pose = {"pet": ("pet", 5), "shake": ("shake", 1),
+                            "play_ball": ("settle", 3)}[manner.style]
+                else:
+                    pose = {"pet": ("pet", 4), "shake": ("shake", 0),
+                            "play_ball": ("excited", 0)}[manner.style]
+        if pose == self._portrait:
+            return
+        pack = self.window.pack
+        state, index = pose
+        if state == "idle" or state not in pack.states or index >= len(pack.states[state].frame_paths):
+            self.hero = sprite(pack, "idle", self._outfit)
+        else:
+            pm = QPixmap(str(pack.states[state].frame_paths[index]))
+            if self._outfit:
+                pm = decorate(pm, state, index, self._outfit)
+            self.hero = pm.copy(32, 0, 436, 380)
+        self._portrait = pose
+
     def refresh(self):
+        self._refresh_portrait()
         for b in self.supplies.values():
             b.refresh()
         scale = self.window.pack.scale
@@ -440,10 +470,15 @@ class CompanionPanel(AnchoredTool):
             return "肚子咕咕叫了……"
         if getattr(self.life, "hydration", 80) < 30:
             return "想喝一口水……"
+        journal = self.life.journal if "journal" in self.buttons else None
         if self.life.mood < 45:
+            if journal and journal.manner.established:
+                return {"pet": "想靠着你的手，歇一小会儿。",
+                        "shake": "把手给我握一会儿，好吗？",
+                        "play_ball": "球先放一边，陪我坐坐吧。"}[journal.manner.style]
             return "摸摸我的耳朵好不好？"
-        if "journal" in self.buttons and self.window.sm.roaming:
-            preference = self.life.journal.preference
+        if journal and self.window.sm.roaming:
+            preference = journal.favorite
             if preference:
                 return {"pet": "还想再蹭蹭你的手。", "shake": "今天也来握个手吧？",
                         "play_ball": "想和你再玩一次球！"}[preference]

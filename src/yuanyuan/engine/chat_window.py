@@ -52,7 +52,7 @@ class _Notice(QTextEdit):
         self.document().documentLayout().documentSizeChanged.connect(self._fit)
 
     def _fit(self, size):
-        self.setFixedHeight(min(108, round(size.height()) + 2))
+        self.setFixedHeight(min(108, round(size.height()) + (12 if self.objectName() == "preview" else 2)))
 
     def setText(self, text):
         if self.toPlainText() != text:
@@ -269,10 +269,9 @@ class ChatWindow(QWidget):
         detail.setSpacing(7)
         self.destination = _Notice()
         detail.addWidget(self.destination)
-        self.preview = QTextEdit()
-        self.preview.setReadOnly(True)
-        self.preview.setAccessibleName("可分享的回忆原文")
-        self.preview.setFixedHeight(58)
+        self.preview = _Notice()
+        self.preview.setObjectName("preview")
+        self.preview.setAccessibleName("可分享的回忆和闲聊语气原文")
         detail.addWidget(self.preview)
         self.scope = _Notice()
         detail.addWidget(self.scope)
@@ -326,12 +325,12 @@ class ChatWindow(QWidget):
         if available:
             self.destination.setText(("正在分享给 " if sharing else "可分享给 ") + self._destination)
             self.scope.setText(
-                "上方两个问题仅本机回答。自由输入可能发给 AI。开启后附上这段回忆和最近两轮共享对话，不带旧记录，不存本地历史，不自动记事。"
+                "上方两个问题仅本机回答。自由输入可能发给 AI。开启后附上预览原文和最近两轮共享对话，不带旧记录，不存本地历史，不自动记事。"
                 "关窗、改设置、删除或暂停日记即停止。已发内容无法撤回。")
         else:
             self.destination.setText("上方两个问题仅本机回答。自由输入可能发给 AI。")
             self.scope.setText("记忆已暂停。可在陪伴日记中恢复。" if not self._enabled else
-                               "昨天的互动或近期偏好有记录后，这里会出现可分享的回忆。" if not self._hint else
+                               "有昨日互动、近期偏好或稳定的闲聊语气时，可在这里预览。" if not self._hint else
                                "连接支持 HTTPS 的 AI 服务后，可选择仅在本次聊天分享回忆。")
         preview = self._hint if self._enabled else ""
         if preview != self.preview.toPlainText():

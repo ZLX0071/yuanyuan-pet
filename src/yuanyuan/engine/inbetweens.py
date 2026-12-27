@@ -66,8 +66,11 @@ def half_step(pm, clip, index):
     body = layer(0, w, 0, lift)
     # The belly remains continuous even when the paws separate below it.
     x = gaps[clip][index]
+    # The passing paw can occupy the old belly seam. End the feather
+    # above that wrist so the unposed toe never bleeds back through.
+    cutoff = 283 if (clip, index) == ("walk", 3) else 309
     seam = _mask(w, h, ((x-10, 0), (x-32, 0)), ((x+10, 0), (x+32, 0)),
-                 ((0, 309), (0, 330)))
+                 ((0, cutoff), (0, cutoff+21)))
     _blend(legs, body.copy(), seam)
     _blend(body, legs, _mask(w, h, ((0, joint_y+38), (0, joint_y-18))))
     body.setDevicePixelRatio(pm.devicePixelRatio())

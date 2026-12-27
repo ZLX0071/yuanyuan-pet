@@ -66,10 +66,16 @@ def exercise():
         older = (date.today()-timedelta(days=2)).isoformat()
         seed = {yesterday: {"play_ball": 5, "focus_done": 13, "feed": 7, "shake": 1},
                 older: {"play_ball": 2, "pet": 1}}
+        # 近期爱玩球，但更长时间的相处形成了乖巧的说话方式。
+        older_days = {(date.today()-timedelta(days=i)).isoformat(): {"shake": 987, "private": "私密"}
+                      for i in range(14, 35)}
+        seed.update(older_days)
         save.set(KEY, {"days": seed})
         life.journal = Journal(save)
         hint = shared_hint(life.journal)
-        assert "球" in hint
+        tone = shared_hint(Journal({KEY: {"days": older_days}}))
+        assert tone == "闲聊语气：乖巧，认真接话。"
+        assert hint == "昨天我们一起玩了球。我最近最喜欢和你玩球。\n" + tone
 
         def grab(name):
             QTest.qWait(50)
@@ -92,7 +98,8 @@ def exercise():
         save.set("memory_facts", ["旧摘要"])
         send("你好呀")
         until(lambda: "收到你好呀" in view())
-        assert len(calls) == 1 and hint not in str(calls) and "旧摘要" in str(calls)
+        assert len(calls) == 1 and "旧摘要" in str(calls)
+        assert all(part not in str(calls) for part in hint.splitlines())
         assert "bring" in view() and not visits.chatting
         ordinary = save.get("chat_history")
         assert len(ordinary) == 2
@@ -101,6 +108,8 @@ def exercise():
         grab("preview")
         chat.resize(348, 484)
         grab("narrow")
+        assert chat.preview.verticalScrollBar().maximum() == 0
+        assert chat.preview.horizontalScrollBar().maximum() == 0
         assert chat.share_btn.isVisible() and chat.view.height() > 0
         chat.resize(388, 552)
         chat.share_btn.click()
@@ -116,7 +125,8 @@ def exercise():
         grab("chat")
         chat.stop_btn.click()
         assert not visits.chatting
-        assert len(calls[-1]) == 2 and hint in calls[-1][0]["content"]
+        assert len(calls[-1]) == 2 and calls[-1][0]["content"].endswith(hint)
+        assert "不邀玩" in calls[-1][0]["content"] and "987" not in str(calls[-1])
         assert all(v not in str(calls[-1]) for v in (yesterday, "5次", "专注", "喂", "旧摘要", "你好呀", "草稿"))
         for msg in ("再来", "我也喜欢", "提醒我带球"):
             send(msg)
@@ -136,7 +146,7 @@ def exercise():
         assert "仅本机" in chat.details_btn.text() and "昨天那颗球" not in view()
         send("普通聊天")
         until(lambda: "收到普通聊天" in view())
-        assert hint not in str(calls[-1]) and "再来" not in str(calls[-1])
+        assert all(part not in str(calls[-1]) for part in (*hint.splitlines(), "再来"))
         chat.share_btn.click()
         send("慢一点")
         until(lambda: len(calls) == 8)
@@ -215,6 +225,26 @@ def exercise():
         assert not visits.chatting and not visits.chat.pending and len(calls) == 10
         assert not app.pending_notes(save)
         print("通过：模型指令无效、用户发起的临时对话与普通对话动作、停止后迟到不执行")
+        chat.share_btn.click()
+        save.set(KEY, {"days": older_days})
+        life.journal = Journal(save)
+        until(lambda: chat.preview.toPlainText() == tone)
+        assert chat.share_btn.isVisible() and len(calls) == 10
+        grab("tone")
+        chat.share_btn.click()
+        assert "分享中" in chat.details_btn.text() and len(calls) == 10
+        send("你好")
+        until(lambda: "收到你好" in view())
+        assert len(calls) == 11 and calls[-1][0]["content"].endswith(tone)
+        assert not any(word in str(calls[-1]) for word in ("987", "昨天", "握手", "私密", "旧摘要"))
+        chat.edit.setText("未授权草稿")
+        save.set(KEY, {"days": {day: {"pet": 987} for day in older_days}})
+        life.journal = Journal(save)
+        send("提示已变更")
+        assert "仅本机" in chat.details_btn.text() and "亲昵" in chat.preview.toPlainText()
+        assert not chat.edit.text() and "没有发送" in view() and len(calls) == 11
+        assert "闲聊语气" not in str(save.get("chat_history"))
+        print("通过：仅语气也能预览与授权，普通聊天不附加语气，语气变化不沿用旧授权")
         qt.aboutToQuit.emit()
         return 0
 

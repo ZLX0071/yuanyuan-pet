@@ -113,7 +113,7 @@ class PetWindow(QWidget):
         self._reset_stroke()
         self._lean_start = -math.inf
         self.gait.switch(_old, _new, self._last_tick, self._walk_dir)
-        self._first_step = self._last_tick + sum(r[-1] for r in self.gait.route)
+        self._first_step = self._last_tick + sum(r.duration for r in self.gait.route)
         if self.isVisible():
             self._anim_timer.start(33)
             self.update()
@@ -207,6 +207,19 @@ class PetWindow(QWidget):
             return
         self.sm.force("sleep" if "sleep" in self.pack.states else self.pack.default_state, 60)
 
+    def _face_destination(self, direction):
+        # A second walk request changes the destination without emitting
+        # state_changed. Preserve an in-flight rise instead of snapping round.
+        if self.gait.silk and self.sm.current == "walk" and self._walk_dir != direction:
+            now = time.monotonic()
+            if self.gait.transitioning(now):
+                self.gait.switch("walk", "walk", now, direction)
+            else:
+                self.gait.reverse(now, self._walk_dir)
+            self._first_step = now + sum(r.duration for r in self.gait.route)
+            self._step_remainder = 0.
+        self._walk_dir = direction
+
     def return_home(self, purpose="manual"):
         if not self.gait.enabled or self._moved:
             self.go_home(purpose)
@@ -218,7 +231,7 @@ class PetWindow(QWidget):
             self.go_home(purpose)
             return
         self.ball.hide()
-        self._walk_dir = 1 if target > self.x() else -1
+        self._face_destination(1 if target > self.x() else -1)
         if purpose == "manual":
             self.sm.note_interaction()
         if self.sm.force("walk", 3 + distance/80):
@@ -251,7 +264,7 @@ class PetWindow(QWidget):
         self.ball.hide()
         if not state or self._moved:
             return False
-        self._walk_dir = 1 if self.frameGeometry().center().x() < self._current_geo().center().x() else -1
+        self._face_destination(1 if self.frameGeometry().center().x() < self._current_geo().center().x() else -1)
         if not automatic:
             self.sm.note_interaction()
         if self.corner is not None:
@@ -294,7 +307,7 @@ class PetWindow(QWidget):
         if bounded != x:
             if self.gait.enabled:
                 self.gait.reverse(time.monotonic(), self._walk_dir)
-                self._first_step = self.gait.route_time + sum(r[-1] for r in self.gait.route)
+                self._first_step = self.gait.route_time + sum(r.duration for r in self.gait.route)
             self._walk_dir *= -1
 
     def _tick(self) -> None:
@@ -338,6 +351,14 @@ class PetWindow(QWidget):
                         remaining = math.hypot(self._home_x-self.x(),
                                                floor-self.y()-self.height())
                         speed *= min(1., math.sqrt((remaining+1)/(.42*self.width())))
+                    elif self.gait.silk and self.sm.subtle_motion:
+                        # Brake before the edge or a scheduled sitting stop.
+                        # Keep a non-zero final step to trigger the pivot.
+                        edge = geo.right()+1-self.width() if self._walk_dir > 0 else geo.left()
+                        speed *= min(1., math.sqrt((abs(edge-self.x())+2)/(.055*self.width())))
+                        if self.sm._behavior_until is not None:
+                            brake = max(0., min(1., (self.sm._behavior_until-now)/.22))
+                            speed *= brake*brake*(3-2*brake)
                 self._walk(geo, speed, dt)
             else:
                 # Dock 变化、显示器拔出或分辨率改变后重新贴齐地面。
@@ -355,9 +376,9 @@ class PetWindow(QWidget):
         interval = 33 if active else (200 if self.sm.current == "sleep" else 125)
         if len(self.sm.pixmaps[self.sm.current]) > 1 and state.fps > 0:
             interval = min(interval, max(33, int(1000 / state.fps)))
-        # Only raise the refresh budget during travel. The rest and sleep
+        # Raise the refresh budget only for travel and pose changes. The rest and sleep
         # timers stay coarse, and the pose still depends on actual distance.
-        if self.gait.silk and self.sm.subtle_motion and self.sm.current == "walk" and not self.gait.route:
+        if self.gait.silk and self.sm.subtle_motion and (self.sm.current == "walk" or self.gait.route):
             interval = 16
         if interval != self._anim_timer.interval():
             self._anim_timer.setInterval(interval)

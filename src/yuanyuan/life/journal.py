@@ -163,6 +163,20 @@ class Journal:
         return self._manner_cache[1]
 
     @property
+    def favorite(self):
+        """Recent choices lead. An established habit bridges a gap in visits."""
+        return self.preference or (self.manner.style if self.manner.established else None)
+
+    def comfort_gain(self, kind, mood):
+        # Use the pre-commit day's count. A failed save never spends the bonus.
+        manner = self.manner
+        if not manner.established or manner.style != kind or mood >= 70:
+            return 0
+        if self._days.get(_today().isoformat(), {}).get(kind):
+            return 0
+        return round((3 if mood < 45 else 2) * manner.strength)
+
+    @property
     def preference(self):
         """近两周越新权重越大。两日三次才算习惯，领先不足自身分数的两成不判。"""
         if not self.enabled:

@@ -162,6 +162,42 @@ def exercise():
             pet.actions["panel"]()
             grab(panel, "panel")
             panel.hide()
+            # A long absence must not erase a settled habit or create extra visits.
+            from datetime import date, timedelta
+            from yuanyuan.life.journal import KEY, Journal
+            for kind, expected, feeling in (("shake", "paw", "想握握手"),
+                                             ("pet", "cuddle", "想靠一靠"),
+                                             ("play_ball", "bring", "想歇一歇")):
+                days = {(date.today()-timedelta(days=i)).isoformat(): {kind: 1}
+                        for i in range(14, 32)}
+                life.save.set(KEY, {"days": days})
+                life.journal = Journal(life.save)
+                assert life.journal.preference is None and life.journal.favorite == kind
+                for mood in (58, 22):
+                    life.mood = mood
+                    visits.last = None
+                    visits.next_invite = 0
+                    rest(1900)
+                    until(lambda: visits.line)
+                    assert visits.offer == ("cuddle" if mood < 45 and kind == "play_ball" else expected)
+                    assert visits.next_invite > now + 3500
+                    grab(pet, f"visit-{kind}-{mood}")
+                    visits.cancel()
+                    sm.force("idle")
+                    pet.actions["panel"]()
+                    assert panel._portrait[0] != "idle" and not panel.hero.isNull()
+                    if mood == 58:
+                        upbeat = panel.hero.toImage()
+                    else:
+                        assert panel.hero.toImage() != upbeat
+                    grab(panel, f"panel-{kind}-{mood}")
+                    panel.hide()
+                assert life.feeling == feeling
+                life.journal.set_enabled(False)
+                assert life.feeling == "想被抱抱"
+                panel.refresh()
+                assert panel._portrait == ("idle", 0)
+            print("通过：两周后仍记得三种互动、低落时不邀玩、暂停恢复与限频")
             pet.actions["corner"]()
             dlg = next(w for w in qt.topLevelWidgets() if isinstance(w, CornerDialog) and w.isVisible())
             grab(dlg, "settings")

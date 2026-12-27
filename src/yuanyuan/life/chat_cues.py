@@ -6,6 +6,7 @@ import re
 
 from . import journal as diary
 from .journal import Journal
+from .recall import chat_style
 
 # 全句白名单，避免把转述、引用、条件句、提醒或长消息中的关键词当作指令。
 _STOP = re.compile(r"(?:请|先)?(?:停(?:一下|下来|止(?:动作|互动)?)?|我想静静|安静一下|"
@@ -91,8 +92,56 @@ def cue(text: str, journal: Journal | None = None) -> str | None:
     return None
 
 
-def offline_line(kind: str) -> str:
-    return {"bring": "一说到小球，我的尾巴就想摇起来！",
-            "cuddle": "我在呢，陪你歇一会儿。",
-            "paw": "爪爪和你的手，最有默契啦。",
-            "stop": "好，我安静陪着你。"}.get(kind, "我在呢。")
+# 只为明确的日常互动换句说法。倾诉、安慰、拒绝和停止不使用性格台词。
+_DEFAULT_LINES = {
+    "greet": "你来啦！我一直在等你。",
+    "hello": "你回来啦！我一直在等你。",
+    "celebrate": "我也跟着你开心起来啦！",
+    "bring": "一说到小球，我的尾巴就想摇起来！",
+    "paw": "爪爪和你的手，最有默契啦。",
+    "shake": "给你爪爪！",
+    "play_ball": "我去追球啦！",
+    "pet": "再摸一下嘛。",
+    "walk": "出发！",
+    "home": "晚安，明天见。",
+    "cuddle": "我在呢，陪你歇一会儿。",
+    "stop": "好，我安静陪着你。",
+}
+_CHAT_LINES = {
+    "pet": {
+        "greet": "你来啦，让我挨着你坐一会儿吧。",
+        "celebrate": "你一开心，我就想凑过来蹭蹭你。",
+        "bring": "好呀，等我把球叼回来，再挨着你歇会儿。",
+        "paw": "好呀，可以多牵一会儿吗？",
+        "pet": "嗯，就是这里……再摸一下嘛。",
+        "walk": "好呀，我想挨着你走。",
+        "home": "晚安，梦里也让我靠一靠吧。",
+    },
+    "play_ball": {
+        "greet": "你来啦！猜猜谁的尾巴先摇起来了？",
+        "celebrate": "好耶！我的尾巴快摇成小风车啦！",
+        "bring": "准备好啦！这次能不能抛远一点？",
+        "paw": "左爪还是右爪？猜一个！",
+        "pet": "嘿嘿，头顶有点痒，尾巴都跟着动啦！",
+        "walk": "出发！看谁先找到一片好看的叶子！",
+        "home": "晚安！小尾巴也要下班啦。",
+    },
+    "shake": {
+        "greet": "你来啦。今天想聊什么？我听着呢。",
+        "celebrate": "真替你开心。愿意讲给我听听吗？",
+        "bring": "好呀。等你抛出去，我再去追。",
+        "paw": "给你小爪子。我们轻轻握一下。",
+        "pet": "谢谢你呀，这样轻轻摸就很舒服。",
+        "walk": "好，我跟着你的步子慢慢走。",
+        "home": "晚安，安心睡吧。明天见。",
+    },
+}
+_ALIASES = {"hello": "greet", "shake": "paw", "play_ball": "bring"}
+
+
+def offline_line(kind: str, journal: Journal | None = None) -> str:
+    fallback = _DEFAULT_LINES.get(kind, "我在呢。")
+    if kind in ("cuddle", "stop"):
+        return fallback
+    lines = _CHAT_LINES.get(chat_style(journal), {})
+    return lines.get(_ALIASES.get(kind, kind), fallback)

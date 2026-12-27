@@ -73,7 +73,13 @@ class Visits:
         play = can_play and (self.last == "cuddle" or (not self.last and self.life.mood >= 70))
         kind = "bring" if play else "cuddle"
         # Keep an occasional alternative, and let hunger, mood and toy settings win.
-        preference = self.life.journal.preference if self.life.journal else None
+        journal = self.life.journal
+        preference = journal.favorite if journal else None
+        # A quiet paw can replace cuddling, but never initiate play when sad.
+        if (self.life.mood < 45 and journal and journal.manner.established
+                and journal.manner.style == preference == "shake"
+                and self.last != "paw"):
+            kind = "paw"
         favorite = {"pet": "cuddle", "shake": "paw", "play_ball": "bring"}.get(preference)
         if favorite and self.life.mood >= 45:
             if favorite == self.last and self.streak >= 2:
@@ -140,7 +146,8 @@ class Visits:
             if self.offer == "bring":
                 self.line = "球球叼来啦，点我一起玩！" if close else "点我扔个球，好吗？"
             elif self.offer == "paw":
-                self.line = "爪爪准备好啦，点我握个手！"
+                self.line = ("想轻轻握住你的手，点点我好吗？" if self.life.mood < 45
+                             else "爪爪准备好啦，点我握个手！")
                 self.pet.sm._start_gesture("thanks", now)
             elif self.offer == "welcome":
                 self.line = "终于等到你啦，点我抱抱！" if close else "欢迎回来！点我摸摸头吧。"

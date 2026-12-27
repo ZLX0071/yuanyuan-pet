@@ -1,8 +1,21 @@
 """Phase-lock travel clips to actual desktop displacement; no wall-clock leg cycling."""
 from bisect import bisect_right
 import math
+from typing import NamedTuple
 
 from .inbetweens import half_step
+from .stance import DROWSY, articulate, key_at
+
+
+class Segment(NamedTuple):
+    name: str
+    face: int
+    start: float
+    end: float
+    duration: float
+
+    def position(self, elapsed):
+        return self.start + (self.end-self.start)*min(1., max(0., elapsed/self.duration))
 
 
 # Silk's painted cycles differ from the procedural rig. Start at frame 2
@@ -35,37 +48,71 @@ class Gait:
         self._half_index = None
         self.route = []
         self.route_time = 0.
+        self._drowsy_pose = DROWSY
         self.look = 0.
 
     def switch(self, old, new, now, direction):
+        previous = self.route[0] if self.transitioning(now) else None
+        elapsed = now-self.route_time
         self.route = []
+        self.route_time = now
         self.phase = self._contact_origin = 0.
         self.clip = new
         self.look = 0.
         if not self.enabled or new == "drag" or old == "drag":
             return
-        if {old, new} == {"dozy", "sleep"}:
-            return
-        if old == "sleep":
-            self.route.append(("settle", True, 1, .34))
         if old == "walk" and new == "play" and "catch" in self.sm.pixmaps:
-            self.route.append(("catch", False, direction, .50))
-        elif old == "walk":
-            self.route.append(("rise", True, direction, .26))
+            self.route.append(Segment("catch", direction, 0, 1, .50))
+            return
+        if not self.silk:
+            if {old, new} == {"dozy", "sleep"}:
+                return
+            if old == "sleep":
+                self.route.append(Segment("settle", 1, 1, 0, .34))
+            if old == "walk":
+                self.route.append(Segment("rise", direction, 1, 0, .26))
+            if new == "walk":
+                self.route.append(Segment("rise", direction, 0, 1, .30))
+            if new == "sleep":
+                self.route.append(Segment("settle", 1, 0, 1, .58))
+            return
+
+        # Two axes meet at the same seated drawing. On interruption start
+        # from the exact visible stance, not the previous state's endpoint.
+        upright = float(old == "walk")
+        low = {"dozy": self._drowsy_pose, "sleep": 1.}.get(old, 0.)
+        self._drowsy_pose = DROWSY
+        face = direction
+        if previous and previous.name in ("rise", "pivot", "settle"):
+            pos = previous.position(elapsed)
+            upright = low = 0.
+            if previous.name == "settle":
+                low = pos
+            else:
+                face = previous.face
+                upright = 1-pos if previous.name == "pivot" else pos
+
+        def join(name, facing, start, end, seconds):
+            if abs(end-start) > 1e-6:
+                self.route.append(Segment(name, facing, start, end, seconds*abs(end-start)))
+
+        target = {"dozy": DROWSY, "sleep": 1.}.get(new, 0.)
+        if upright and (new != "walk" or face != direction):
+            join("rise", face, upright, 0, .30)
+            upright = 0.
+        join("settle", 1, low, target, .58 if target > low else .39)
         if new == "walk":
-            self.route.append(("rise", False, direction, .30))
-        if new == "sleep":
-            self.route.append(("settle", False, 1, .58))
-        self.route_time = now
+            join("rise", direction, upright, 1, .30)
 
     def reverse(self, now, direction):
-        self.route = [("pivot", False, direction, .21), ("pivot", True, -direction, .21)]
+        self.route = [Segment("pivot", direction, 0, 1, .21),
+                      Segment("pivot", -direction, 1, 0, .21)]
         self.route_time = now
         self.phase = self._contact_origin = 0.
 
     def transitioning(self, now):
-        while self.route and now - self.route_time >= self.route[0][3]:
-            self.route_time += self.route.pop(0)[3]
+        while self.route and now - self.route_time >= self.route[0].duration:
+            self.route_time += self.route.pop(0).duration
         return bool(self.route)
 
     def advance(self, distance, width, clip):
@@ -118,23 +165,40 @@ class Gait:
             return self.sm.pixmaps[name]
 
         if self.transitioning(now):
-            name, reverse, face, duration = self.route[0]
+            segment = self.route[0]
+            name, face = segment.name, segment.face
             frames = poses(name)
-            idx = max(0, int((now - self.route_time) / duration * len(frames)))
-            idx = min(len(frames)-1, idx)
-            if reverse:
-                idx = len(frames) - 1 - idx
-            if self.silk and name == "pivot" and len(frames) == 5:
-                # Nose centre in the frontal pose is x=254. Keep this pose
-                # identical across the mirror seam, including clothes.
-                self.offset_x = (0, -3, -6, -9, -12)[idx]
-                if idx == 4:
+            elapsed = now-self.route_time
+            if self.silk and name in ("pivot", "rise", "settle") and len(frames) == 5:
+                pos = segment.position(elapsed)
+                if name == "pivot":
+                    pos = 1-pos
+                if self.sm.subtle_motion:
+                    index, adjustment = key_at(name, pos)
+                else:
+                    index = min(4, int(pos*5))
+                idx = index
+                if name == "pivot":
+                    self.offset_x = -12 + 3*index
+                    idx = 4-index
+                    # The pivot art is the rise sequence in reverse.
+                    if carrying and len(self.sm.pixmaps.get("carry_rise", ())) == 5:
+                        frames, idx = self.sm.pixmaps["carry_rise"], index
+                if index == 0:
+                    # Keep the canonical frontal drawing even when heading
+                    # left. The first lean still follows the intended turn.
+                    if self.sm.subtle_motion and face < 0:
+                        dx, dy, flank, neck = adjustment
+                        adjustment = -dx, dy, -flank, neck
                     face = 1
-                # Silk pivot and rise contain the same art in reverse.
-                # Only rise has a ball overlay in the wardrobe cache.
-                carried = self.sm.pixmaps.get("carry_rise")
-                if carrying and carried and len(carried) == 5:
-                    return carried[4-idx], face
+                pm = frames[idx]
+                if self.sm.subtle_motion:
+                    pm = articulate(pm, adjustment)
+                return pm, face
+            idx = max(0, int(elapsed / segment.duration * len(frames)))
+            idx = min(len(frames)-1, idx)
+            if segment.start > segment.end:
+                idx = len(frames) - 1 - idx
             return frames[idx], face
         if carrying and self.sm.current == "idle":
             pm = self.sm.current_pixmap()
@@ -157,4 +221,9 @@ class Gait:
                     self._halves[slot] = pm.cacheKey(), mid
                 pm = mid
             return pm, direction
-        return self.sm.current_pixmap(), 1
+        pm = self.sm.current_pixmap()
+        if self.silk and self.sm.current == "dozy":
+            # Capture the last visible key before StateMachine resets its
+            # clock. The dozy loop spends some of its time fully asleep.
+            self._drowsy_pose = DROWSY if pm.cacheKey() == poses("dozy")[0].cacheKey() else 1.
+        return pm, 1

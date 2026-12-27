@@ -190,6 +190,13 @@ class Evolution:
 
     @property
     def feeling(self):
+        if self.journal and self.journal.manner.established and not self.need():
+            moods = {
+                "pet": ("想靠一靠", "安心依偎", "甜甜撒娇"),
+                "shake": ("想握握手", "安静守候", "满心期待"),
+                "play_ball": ("想歇一歇", "悠闲自在", "跃跃欲试"),
+            }
+            return moods[self.journal.manner.style][int(self.mood >= 45) + int(self.mood >= 70)]
         return "想被抱抱" if self.mood < 45 else "兴高采烈" if self.mood >= 70 else "自在放松"
 
     @property
@@ -219,6 +226,8 @@ class Evolution:
         bonus = responding and interaction_id in ("pet", "play_ball", "shake")
         if self.mood < 30:
             mood_gain *= 0.5  # 心情低落：蔫了，互动效果减半（数值耦合）
+        if self.journal and mood_gain > 0:
+            mood_gain += self.journal.comfort_gain(interaction_id, self.mood)
         stats = {
             "hydration": self.hydration,
             "hunger": max(0.0, min(100.0, self.hunger + float(cfg.get("hunger", 0)))),
