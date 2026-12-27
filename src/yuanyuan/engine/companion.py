@@ -7,6 +7,8 @@ from PyQt6.QtCore import QEasingCurve, QEvent, QPointF, QRectF, Qt, QTimer, QVar
 from PyQt6.QtGui import QColor, QFont, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPixmap
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from .outfit import decorate
+
 ALIGN = Qt.AlignmentFlag.AlignCenter
 INK = "#44342e"
 CARE = [
@@ -44,12 +46,14 @@ def text(p, rect, value, size, color=INK, bold=False, align=ALIGN):
     p.drawText(QRectF(*rect), align, value)
 
 
-def sprite(pack, state):
+def sprite(pack, state, outfit=None):
     if state == "excited" and "pet" in pack.states:
         state = "pet"
     pm = QPixmap(str(pack.states.get(state, pack.states[pack.default_state]).frame_paths[0]))
     if pack.path.name == "yuanyuan-silk":
-        return pm.copy(86, 8, 312, 372)
+        if outfit:
+            pm = decorate(pm, state, 0, outfit)
+        return pm.copy(86, 0, 312, 380)
     if pack.path.name == "yuanyuan-3d":
         return pm.copy(51, 10, 382, 370)
     return pm
@@ -240,6 +244,8 @@ class CompanionPanel(AnchoredTool):
         tools = row()
         for key, label in [('roam','自由活动'), ('chat','聊天'), ('notes','记事'), ('settings','设置')]:
             attach(tools, key, QPushButton(label), 30, True)
+        if "wardrobe" in actions:
+            attach(tools, "wardrobe", QPushButton("衣橱"), 30, True)
         self.buttons["roam"].setCheckable(True)
         self.buttons["roam"].setVisible('walk' in window.pack.states)
         footer = row()
@@ -248,6 +254,13 @@ class CompanionPanel(AnchoredTool):
         self.buttons["recent"].hide()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
+
+    def dress(self, outfit):
+        self.hero = sprite(self.window.pack, "idle", outfit)
+        for key, _, state, _ in CARE:
+            self.buttons[key].pm = sprite(self.window.pack, state, outfit)
+            self.buttons[key].update()
+        self.update()
 
     def resize_pet(self, scale):
         if "resize_pet" in self.actions:

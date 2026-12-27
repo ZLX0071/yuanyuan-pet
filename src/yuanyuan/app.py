@@ -34,7 +34,9 @@ from yuanyuan.content.pack_import import ImportError_ as PackImportError
 from yuanyuan.content.pack_import import import_pack_zip
 from yuanyuan.content.pack_loader import PackError, load_pack
 from yuanyuan.engine.companion import CompanionPanel
-from yuanyuan.engine.animator import StateMachine
+from yuanyuan.engine.animator import GESTURES, StateMachine
+from yuanyuan.engine.outfit import RIG, POSES, Outfit, decorate
+from yuanyuan.engine.wardrobe import Wardrobe
 from yuanyuan.engine.notes_dialog import NotesDialog
 from yuanyuan.engine.reminder_dialog import ReminderDialog
 from yuanyuan.sense.recurrence import should_notify
@@ -60,7 +62,7 @@ SOURCE_ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__
 PROJ_ROOT = profile_root(SOURCE_ROOT, sys.platform, FROZEN, os.environ)
 
 APP_VERSION = "1.4.0"
-SILK_PACK = "yuanyuan-silk"
+SILK_PACK = RIG
 PACK_LABELS = {
     SILK_PACK: "缘缘 · 奶油卷毛",
     "yuanyuan": "缘缘 · 经典图册",
@@ -124,6 +126,11 @@ def _make_tray(app: QApplication, actions: dict, reminders: ReminderScheduler,
     tray = QSystemTrayIcon(icon, app)
     menu = QMenu()
     menu.addAction("打开陪伴面板").triggered.connect(lambda: actions["panel"]())
+    if "wardrobe" in actions:
+        menu.addAction("缘缘的衣橱…").triggered.connect(actions["wardrobe"])
+        gestures = menu.addMenu("日常动作")
+        for key, label in GESTURES.items():
+            gestures.addAction(label).triggered.connect(lambda _, k=key: actions["gesture"](k))
     menu.addAction("把缘缘叫到当前屏幕").triggered.connect(lambda: actions["recall"]())
     if sys.platform == "win32":
         def activate(reason):
@@ -390,12 +397,18 @@ def _run(argv, app, log_file):
         print("[AI] 未配置，可用本地口令")
 
     # 素材（T5.1 内存优化）：不再常驻原始帧副本，重建时直接从磁盘读
-    def build_scaled(multiplier: float) -> dict:
+    supports_outfit = pack.path.name == RIG and all(
+        name in pack.states and len(pack.states[name].frame_paths) == len(poses)
+        for name, poses in POSES.items())
+    outfit = Outfit.read(save) if supports_outfit else Outfit()
+    wardrobe = None
+
+    def build_scaled(multiplier: float, look: Outfit) -> dict:
         result = {}
         for name, st in pack.states.items():
             frames = []
-            for p in st.frame_paths:
-                pm = QPixmap(str(p))
+            for index, p in enumerate(st.frame_paths):
+                pm = decorate(QPixmap(str(p)), name, index, look)
                 dpr = 2 if any(s.devicePixelRatio() > 1 for s in app.screens()) else 1
                 scaled = pm.scaled(max(1, round(pm.width() * multiplier) * dpr),
                                    max(1, round(pm.height() * multiplier) * dpr),
@@ -406,7 +419,7 @@ def _run(argv, app, log_file):
             result[name] = frames
         return result
 
-    sm = StateMachine(pack, build_scaled(pack.scale * evolution.stage_scale()), evolution.as_dict)
+    sm = StateMachine(pack, build_scaled(pack.scale * evolution.stage_scale(), outfit), evolution.as_dict)
     _t0 = time.monotonic()
     sm.state_changed.connect(
         lambda old, new: print(f"[状态] +{time.monotonic() - _t0:6.1f}s {old} → {new}", flush=True)
@@ -422,7 +435,7 @@ def _run(argv, app, log_file):
     calendar_watch = CalendarWatch(PROJ_ROOT / "data", save=save)
 
     def apply_stage_scale() -> None:
-        sm.pixmaps = build_scaled(pack.scale * evolution.stage_scale())
+        sm.pixmaps = build_scaled(pack.scale * evolution.stage_scale(), outfit)
         sizes = [pm.deviceIndependentSize() for frames in sm.pixmaps.values() for pm in frames]
         window.apply_size(math.ceil(max(z.width() for z in sizes)), math.ceil(max(z.height() for z in sizes)))
         import gc
@@ -614,6 +627,8 @@ def _run(argv, app, log_file):
         if silent["on"]:
             window.hide()
             chat_window.hide()
+            if wardrobe is not None:
+                wardrobe.reject()
             bubble.hide()
             panel.hide()
         else:
@@ -720,7 +735,36 @@ def _run(argv, app, log_file):
         update_pending()
         panel.present()
 
+    def wear(draft):
+        nonlocal outfit
+        frames = build_scaled(pack.scale * evolution.stage_scale(), draft)
+        draft.write(save)
+        outfit = draft
+        sm.pixmaps = frames
+        panel.dress(outfit)
+        window.update()
+
+    def open_wardrobe():
+        nonlocal wardrobe
+        if wardrobe is None or not wardrobe.isVisible():
+            wardrobe = Wardrobe(pack, outfit, wear)
+        wardrobe.show()
+        wardrobe.raise_()
+        wardrobe.activateWindow()
+
+    def gesture(key):
+        if silent["on"]:
+            recall()
+        if focus.on:
+            bubble.show_text("专注结束后再一起玩吧。", 2)
+        elif window.gait.route or not sm.play_gesture(key):
+            bubble.show_text("等我坐好再试试吧。", 2)
+
+    if supports_outfit:
+        actions.update(wardrobe=open_wardrobe, gesture=gesture)
     panel = CompanionPanel(window, evolution, actions, focus)
+    if supports_outfit:
+        panel.dress(outfit)
     actions.update(panel=present, recall=recall, roam=set_roaming, walk=window.take_walk, home=window.return_home,
                    quit=app.quit)
     sense_cfg = dict(pack.sense_cfg or {})

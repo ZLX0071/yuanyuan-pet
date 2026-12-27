@@ -1,0 +1,72 @@
+"""Drive the real panel, tray, live sprite and scaling under a fresh profile."""
+import os
+from pathlib import Path
+import sys
+import tempfile
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
+
+
+def exercise():
+    from yuanyuan import app
+    from yuanyuan.engine.companion import CompanionPanel
+    from yuanyuan.engine.wardrobe import Wardrobe
+
+    def drive():
+        qt = QApplication.instance()
+        panel = next(w for w in qt.topLevelWidgets() if isinstance(w, CompanionPanel))
+        pet = panel.window
+        tray = qt.findChild(QSystemTrayIcon)
+        menu = {a.text(): a for a in tray.contextMenu().actions()}
+        hero = panel.hero.toImage()
+        before = pet.sm.pixmaps["idle"][0].toImage()
+        menu["打开陪伴面板"].trigger()
+        QTest.qWait(60)
+        assert panel.buttons["wardrobe"].isVisible()
+        if len(sys.argv) > 1:
+            assert panel.grab().save(str(Path(sys.argv[1]) / "panel.png"))
+        panel.buttons["wardrobe"].click()
+        QTest.qWait(60)
+
+        def visible():
+            return next(w for w in qt.topLevelWidgets() if isinstance(w, Wardrobe) and w.isVisible())
+
+        room = visible()
+        room.buttons["head", "daisy"].click()
+        room.buttons["neck", "bell"].click()
+        room.buttons["dye", "pine"].click()
+        assert pet.sm.pixmaps["idle"][0].toImage() == before
+        room.apply.click()
+        after = pet.sm.pixmaps["idle"][0].toImage()
+        assert after != before and panel.hero.toImage() != hero
+        pet.actions["resize_pet"](.36)
+        menu["缘缘的衣橱…"].trigger()
+        assert visible().draft.head == "daisy"
+        visible().reject()
+        pet.actions["resize_pet"](.28)
+        assert pet.sm.pixmaps["idle"][0].toImage() == after
+        if len(sys.argv) > 1:
+            assert panel.grab().save(str(Path(sys.argv[1]) / "panel.png"))
+        pet.sm.force("idle")
+        menu["日常动作"].menu().actions()[0].trigger()
+        assert pet.sm.gesturing
+        pet._tick()
+        if len(sys.argv) > 1:
+            assert pet.grab().save(str(Path(sys.argv[1]) / "pet.png"))
+        qt.aboutToQuit.emit()
+        return 0
+
+    with patch.object(QApplication, "exec", staticmethod(drive)), patch.object(QSystemTrayIcon, "showMessage"):
+        assert app.main(["--smoke", "60"]) == 0
+    print("托盘、陪伴面板、试穿不影响桌面、应用、缩放和点播通过")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as folder:
+        os.environ["YUANYUAN_PROFILE"] = folder
+        exercise()

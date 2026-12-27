@@ -281,6 +281,8 @@ class PetWindow(QWidget):
                 pos = QPoint(self._bounded_x(self.x(), geo), floor - self.height())
                 if self.pos() != pos:
                     self.move(pos)
+        if self.sm.gesturing:
+            self.gait.look = self._look_until = 0.
         turning = self.gait.glance(self._look_target if now < self._look_until else 0., dt)
         active = turning or falling or state.speed or self.gait.route or self._moved or now - self._touch_time < 0.8
         interval = 33 if active else (200 if self.sm.current == "sleep" else 125)

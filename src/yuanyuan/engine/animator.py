@@ -9,6 +9,7 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtGui import QPixmap
 
 from ..content.models import Behavior, PetPack
+from .motion import CLIPS, GESTURES as GESTURES, available_gestures
 
 EVENT_TRIGGERS = {"click", "double_click", "drag_start", "drag_end"}
 AUTO_TRIGGERS = {"random", "idle_time", "stat"}
@@ -33,12 +34,53 @@ class StateMachine(QObject):
         self.roaming = True
         self._last_auto = 0.0
         self.focus = None     # FocusTimer（M4.5 专注陪伴）：非 None 且 on 时不做自动决策
+        self.gestures = available_gestures(pack, pixmaps)
+        self._gesture = None
+        self._next_gesture = self._frame_t0 + random.uniform(55, 95) if self.gestures else float("inf")
         self._decision_timer = QTimer(self)
         self._decision_timer.timeout.connect(self._tick)
         self._decision_timer.start(100)  # 10Hz 决策
 
     # ---- 播放 ----
+    @property
+    def gesturing(self) -> bool:
+        return self._gesture is not None
+
+    def play_gesture(self, key: str) -> bool:
+        """手动点播计作一次交互，自动小动作不延后打盹。"""
+        if not self._start_gesture(key, time.monotonic()):
+            return False
+        self._last_interaction = self._frame_t0
+        return True
+
+    def _start_gesture(self, key: str, now: float) -> bool:
+        if (key not in self.gestures or self.current != "idle" or self._locked
+                or self.gesturing or self._behavior_until is not None
+                or (self.focus is not None and self.focus.on)):
+            return False
+        self._gesture = key
+        self._last_auto = self._frame_t0 = now
+        self._next_gesture = now + random.uniform(55, 95)
+        return True
+
+    def _gesture_frame(self, now: float) -> QPixmap | None:
+        if self._gesture is None:
+            return None
+        if self.focus is None or not self.focus.on:
+            ms = (now - self._frame_t0) * 1000
+            for name, index, duration in CLIPS[self._gesture]:
+                if ms < duration:
+                    return self.pixmaps[name][index]
+                ms -= duration
+        self._gesture = None
+        self._frame_t0 = now
+        return None
+
     def current_pixmap(self) -> QPixmap:
+        if self.gesturing:
+            frame = self._gesture_frame(time.monotonic())
+            if frame is not None:
+                return frame
         frames = self.pixmaps[self.current]
         state = self.pack.states[self.current]
         if len(frames) == 1 or state.fps <= 0:
@@ -64,6 +106,7 @@ class StateMachine(QObject):
     def note_interaction(self) -> None:
         """用户产生了交互（点击/拖拽/菜单喂食），重置闲置计时"""
         self._last_interaction = time.monotonic()
+        self._gesture = None
 
     def on_event(self, event: str) -> None:
         self.note_interaction()
@@ -96,6 +139,8 @@ class StateMachine(QObject):
     # ---- 决策 ----
     def _tick(self) -> None:
         now = time.monotonic()
+        if self.gesturing and self._gesture_frame(now) is not None:
+            return
         if self._behavior_until is not None and now >= self._behavior_until:
             self._behavior_until = None
             self._transition(self.pack.default_state)
@@ -131,7 +176,9 @@ class StateMachine(QObject):
                 if self._stat_met(b.trigger.params) and self._can_fire(b):
                     self.fire(b)
                     return
-            # sense：M3 前惰性（见规范 v0 实现约定）
+        if (self.current == "idle" and now >= self._next_gesture
+                and now - self._last_interaction >= 25):
+            self._start_gesture(random.choice(self.gestures), now)
 
     def _can_fire(self, b: Behavior) -> bool:
         if self._locked:
@@ -171,6 +218,7 @@ class StateMachine(QObject):
             self._behavior_until = time.monotonic() + random.uniform(*b.duration)
 
     def _transition(self, new: str) -> None:
+        self._gesture = None
         if new == self.current:
             return
         old, self.current = self.current, new
