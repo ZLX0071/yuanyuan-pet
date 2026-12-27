@@ -426,3 +426,16 @@ unset YUANYUAN_AI_API_KEY YUANYUAN_AI_BASE_URL YUANYUAN_AI_MODEL YUANYUAN_AI_TRU
 - 未填满真实系统磁盘，不模拟物理断电、硬件损坏或真实企业 Windows ACL。未提交输入和未保存修改不能保证恢复。Mac 本地签名未公证，Windows 未做发行商签名。使用隔离数据，没有访问用户存档，没有设置定时任务。
 - [Windows 最终 CI](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/51907453353) 在 7ee6f7e 通过 22 组离屏与 4 组原生 Qt 检查，9 项存档检查分别运行一次。EXE 通过两次独立启动、重复启动交接、强制终止和再次启动。确认暂停专注数据及正常退出标记。[Windows x64 附件](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/51907453353/artifacts/17896730753) 下载副本为 57,013,887 字节，SHA-256 与 GitHub 上传值一致，为 41f8b7734da3251c5c3bad289f5728cd27fb433a36ffffb497d4b4e18eb93083。
 - 本轮交接分支 codex/mac-daily，代码提交 ade8351、7ee6f7e，最后一笔只更新说明与证据。本窗口未创建 PR，未合并 main 或发布。
+
+## 2026-12-27 · 奶油卷毛日常动作与衣橱
+
+从 94e9d3c 开始，沿用 codex/mac-daily。实现 d729e25，测试隔离修复 b37e3fa。启动方式见文首。复测用 .venv/bin/python scripts/verify_mac.py 或 Windows x64 下 python scripts/build_windows.py。
+
+- 右键陪伴面板或托盘进入衣橱。可独立选头饰、颈饰和整套配色。试穿不修改桌面，应用成功后桌面和面板立即刷新。恢复原装也需应用。原有宠物包、提醒和养成继续使用原路径。
+- 按 18 组 82 帧校准。颈饰在趴睡、低头吃饭及低头接球时遮挡。小睡中试颈饰会回到坐姿。日常动作复用原画，新增伸懒腰、闻闻和张望三段编排。托盘可点播，闲时低频播放，专注或暂停时抑制，摸头和拖动能打断。
+- 仅在本地键 wardrobe.v1.yuanyuan-silk 保存 head、neck、dye 三个枚举，单独校验未知值。其他画风需新增自己的定位表及物品目录。未启用在线社区、上传或外部脚本。未读取个人存档或调用付费模型。
+- check_wardrobe 覆盖真实按钮、Esc、逐帧绘制、SQLite 只读回滚、重试与重开数据库。check_fitting 走托盘、面板、桌面、尺寸及点播联动。check_gestures 覆盖打断、专注、打盹和旧包。Mac 原生目视检查了衣橱、面板和桌宠。首轮 Windows 交互完成后，测试清理仍占用的锁文件时报 WinError 32，改为临时目录由父进程管理，Qt 子进程退出后清理并检查日志。
+- Mac 最终 25 组离屏、9 组 Cocoa 通过。Apple Silicon 本地签名，构建、复制、交付版和 ZIP 解压后均通过 codesign 严格深度校验。成品通过启动和强制中断恢复。用隔离的紫色贝雷帽与领结存档连续两次 Cocoa 启动交付版，核对截图、数据库及正常退出标记。Mac ZIP SHA-256 为 8b5b05e26114cb1c0fe464fc8d8135940fd94d9eecda6bb69a511a32e9864a91。未做 Apple 公证。
+- [Windows 最终 CI](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52093932243) 在 b37e3fa 通过 25 组离屏、7 组原生 Qt 检查。EXE 通过两次启动、重复启动召回和中断恢复。[x64 压缩包](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52093932243/artifacts/17969168876) 共 57,028,838 字节，上传 SHA-256 为 538e3e87cb14e94dc360a3a430dbb5d23d27261a30e37953925ba714a0144d5c。未做 Windows 发行商签名或实体机多屏目视检查。
+- 同会话对照验收通过，动作模块由子助手实现和专项验证，主助手复核差异和两端回归。未合并 main 或发布。
+- Windows 下载副本 SHA-256 与上传记录一致，ZIP 逐文件 CRC 通过，根目录含 YuanyuanPet.exe。
