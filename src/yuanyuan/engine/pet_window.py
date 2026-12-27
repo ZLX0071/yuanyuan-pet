@@ -472,6 +472,8 @@ class PetWindow(QWidget):
         if self._stroke_turns == 2:
             self._reset_stroke()
             if self.sm.play_gesture("nuzzle"):
+                if "stroke" in self.actions:
+                    self.actions["stroke"]()
                 self._touch_time = now
                 self._stroke_ready = now + 5.
                 self.gait.look = self._look_until = 0.

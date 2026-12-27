@@ -43,6 +43,7 @@ from yuanyuan.engine.visits import Visits
 from yuanyuan.sense.presence import idle_seconds
 from yuanyuan.engine.corner import LivingCorner, REQUESTS
 from yuanyuan.engine.corner_dialog import CornerDialog
+from yuanyuan.engine.journal_dialog import JournalDialog
 from yuanyuan.engine.notes_dialog import NotesDialog
 from yuanyuan.engine.reminder_dialog import ReminderDialog
 from yuanyuan.sense.recurrence import should_notify
@@ -132,6 +133,8 @@ def _make_tray(app: QApplication, actions: dict, reminders: ReminderScheduler,
     tray = QSystemTrayIcon(icon, app)
     menu = QMenu()
     menu.addAction("打开陪伴面板").triggered.connect(lambda: actions["panel"]())
+    if "journal" in actions:
+        menu.addAction("陪伴日记…").triggered.connect(actions["journal"])
     if "wardrobe" in actions:
         menu.addAction("缘缘的衣橱…").triggered.connect(actions["wardrobe"])
         menu.addAction("生活角…").triggered.connect(actions["corner"])
@@ -410,6 +413,7 @@ def _run(argv, app, log_file):
     outfit = Outfit.read(save) if supports_outfit else Outfit()
     wardrobe = None
     corner_dialog = None
+    diary = None
 
     def build_scaled(multiplier: float, look: Outfit) -> dict:
         result = {}
@@ -635,7 +639,9 @@ def _run(argv, app, log_file):
                 "bath": ("别忘了帮我吹耳朵呀。", "洗完又是小白云啦！"),
                 "shake": ("拉钩，明天也要一起玩。", "给你一只小爪爪。"),
             }
-            if responding:
+            if responding and iid == "shake":
+                bubble.show_text("爪爪和你的手，又碰到一起啦！", 3)
+            elif responding:
                 bubble.show_text("好喜欢你摸摸我！" if evolution.intimacy < 40 else "最喜欢靠着你啦！", 3)
             elif iid in lines and iid != "pet":
                 bubble.show_text(random.choice(lines[iid]), 2.6)
@@ -661,6 +667,8 @@ def _run(argv, app, log_file):
                 wardrobe.reject()
             if corner_dialog is not None:
                 corner_dialog.reject()
+            if diary is not None:
+                diary.reject()
             bubble.hide()
             panel.hide()
         else:
@@ -794,6 +802,23 @@ def _run(argv, app, log_file):
         elif window.gait.route or not sm.play_gesture(key):
             bubble.show_text("等我坐好再试试吧。", 2)
 
+    def open_journal():
+        nonlocal diary
+        if silent["on"]:
+            recall()
+        if window.corner.visits:
+            window.corner.visits.cancel()
+        if diary is None:
+            diary = JournalDialog(evolution)
+        diary.open_page()
+
+    def remember_stroke():
+        try:
+            evolution.stroke()
+        except (sqlite3.Error, OSError):
+            if not silent["on"] and not focus.on:
+                bubble.show_text("这次轻抚没记下来，请检查存档。", 3)
+
     def open_corner():
         nonlocal corner_dialog
         if corner_dialog is None or not corner_dialog.isVisible():
@@ -825,10 +850,12 @@ def _run(argv, app, log_file):
     if supports_outfit:
         actions.update(request=lambda kind: bubble.show_text(REQUESTS[kind], 9),
                        dismiss_request=dismiss_request)
+        actions.update(journal=open_journal, stroke=remember_stroke)
         actions.update(drink=drink, wardrobe=open_wardrobe, gesture=gesture, corner=open_corner)
         LivingCorner(window, save, lambda: fullscreen["on"], lambda: (
             panel.isVisible() or bubble.isVisible() or chat_window.isVisible()
             or (wardrobe is not None and wardrobe.isVisible())
+            or (diary is not None and diary.isVisible())
             or (corner_dialog is not None and corner_dialog.isVisible())), life=evolution)
     panel = CompanionPanel(window, evolution, actions, focus)
     if supports_outfit:
@@ -1220,7 +1247,7 @@ def _run(argv, app, log_file):
     if supports_outfit:
         visits = Visits(window.corner, quiet_for_visits, lambda message: bubble.show_text(message, 11),
                         dismiss_visit, lambda kind: on_interact(
-                            "play_ball" if kind == "bring" else "pet", responding=True))
+                            {"bring": "play_ball", "paw": "shake"}.get(kind, "pet"), responding=True))
     next_presence = 0.
     retry_after = 0.
 
@@ -1410,6 +1437,8 @@ def _run(argv, app, log_file):
         calendar_timer.stop()
         sense_timer.stop()
         panel.timer.stop()
+        if diary is not None:
+            diary.reject()
         if window.corner is not None:
             window.corner.hide()
         sm._decision_timer.stop()

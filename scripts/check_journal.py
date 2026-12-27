@@ -1,0 +1,123 @@
+"""临时 SQLite 记录。覆盖本地日界、学习、隐私控制及事务回滚。"""
+from datetime import date, timedelta
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from yuanyuan.life.journal import Journal, KEY, LABELS
+from yuanyuan.life.save import Save
+
+TODAY = date(2028, 3, 1)
+
+
+def day(age):
+    return (TODAY - timedelta(days=age)).isoformat()
+
+
+def check(path, clock):
+    db = Save(path)
+    j = Journal(db)
+    assert j.enabled and not j.days and not j.replies and j.preference is None
+    assert db.get(KEY) is None
+    for kind in (None, False, "文本内容", [], {}, "reply", "chat"):
+        assert j.record(kind, responding=True).data == j.data
+    draft = j
+    for key in LABELS:
+        draft = draft.record(key, responding=True)
+    assert draft.days == {day(0): dict.fromkeys(LABELS, 1)}
+    assert draft.replies == {day(0): 3} and sum(draft.days[day(0)].values()) == 10
+    assert db.get(KEY) is None and j.days == {}
+    snapshot = draft.data
+    snapshot["days"][day(0)]["pet"] = 100
+    assert draft.days[day(0)]["pet"] == 1
+    assert json.loads(json.dumps(draft.data)) == draft.data
+
+    # 首日再多也不强行判断偏好。昨日为闰日。
+    clock.return_value = TODAY - timedelta(days=1)
+    j = j.record("stroke").record("pet", responding=True)
+    assert j.preference is None
+    clock.return_value = TODAY
+    j = j.record("pet")
+    assert j.preference == "pet"
+    db.set_many({"stats": {"mood": 60}, KEY: j.data})
+    db.close()
+
+    db = Save(path)
+    loaded = Journal(db)
+    assert loaded.data == j.data and loaded.preference == "pet"
+    before = db.get(KEY)
+    db._conn.execute(f"""CREATE TRIGGER deny_journal BEFORE UPDATE ON kv
+                          WHEN NEW.key='{KEY}' BEGIN SELECT RAISE(ABORT,'journal'); END""")
+    for operation in (lambda: loaded.set_enabled(False), loaded.clear,
+                      lambda: loaded.forget(day(1)),
+                      lambda: db.set_many({"stats": {"mood": 70}, KEY: loaded.record("pet").data})):
+        try:
+            operation()
+        except sqlite3.IntegrityError as exc:
+            assert str(exc) == "journal"
+        else:
+            raise AssertionError("存档写入失败必须传递给界面")
+        assert db.get(KEY) == loaded.data == before and db.get("stats") == {"mood": 60}
+    db._conn.execute("DROP TRIGGER deny_journal")
+    assert not loaded.set_enabled("false") and not loaded.forget([])
+    assert loaded.set_enabled(False) and loaded.preference is None
+    assert loaded.record("shake").data == loaded.data
+    paused = Journal(db)
+    assert not paused.enabled and paused.days == j.days
+    assert paused.set_enabled(True) and paused.preference == "pet"
+    assert paused.forget(date(2028, 2, 29)) and paused.preference is None
+    assert Journal(db).replies == {} and not paused.forget(day(1))
+    assert paused.set_enabled(False) and paused.clear()
+    assert Journal(db).data == {"enabled": False, "days": {}, "replies": {}}
+
+    def load(days):
+        db.set(KEY, {"days": days})
+        return Journal(db)
+
+    assert load({day(1): {"pet": 900}}).preference is None
+    assert load({day(1): {"play_ball": 1}, day(0): {"play_ball": 1}}).preference is None
+    assert load({day(0): {"shake": 1}, day(13): {"shake": 2}}).preference == "shake"
+    assert load({day(0): {"shake": 1}, day(14): {"shake": 2}}).preference is None
+    assert load({day(0): {"stroke": 999, "pet": 999, "play_ball": 3},
+                 day(1): {"pet": 3, "play_ball": 3}}).preference is None
+    assert load({day(0): {"shake": 3, "pet": 3},
+                 day(1): {"shake": 2, "pet": 3}}).preference is None
+    recent = load({day(0): {"play_ball": 3}, day(1): {"play_ball": 2},
+                   day(12): {"pet": 50}, day(13): {"pet": 50}})
+    assert recent.preference == "play_ball"
+    clock.return_value = TODAY + timedelta(days=14)
+    assert recent.preference is None and len(recent.days) == 4
+    clock.return_value = TODAY
+
+    for bad in (None, 7, True, [], "bad", {"days": [], "replies": 3}):
+        db.set(KEY, bad)
+        assert Journal(db).days == {}
+    db.set(KEY, {"enabled": "false", "private": "discard", "days": {
+        day(0): {"pet": True, "unknown": 1, "feed": 0, "shake": -1, "play_ball": 1.5,
+                 "drink": "bad", "bath": 10000, "stroke": 1},
+        day(1): [], day(89): {"shake": 2}, day(90): {"pet": 2}, day(-1): {"pet": 3},
+        "2028-02-30": {"shake": 1}, "20280229": {"pet": 3}},
+        "replies": {day(0): 10, day(1): True, day(89): 1, day(90): 1}})
+    safe = Journal(db)
+    assert not safe.enabled and safe.days == {day(0): {"stroke": 1}, day(89): {"shake": 2}}
+    assert safe.replies == {day(89): 1}
+    clock.return_value = TODAY + timedelta(days=1)
+    assert safe.days == {day(0): {"stroke": 1}} and not safe.replies
+    assert safe.set_enabled(True)
+    assert db.get(KEY) == safe.data
+    clock.return_value = TODAY + timedelta(days=90)
+    assert not safe.days and safe.clear() and not db.get(KEY)["days"]
+    db.close()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, YUANYUAN_PROFILE=folder), \
+            patch("yuanyuan.life.journal._today", return_value=TODAY) as clock:
+        check(Path(folder) / "journal.db", clock)
+    print("通过：日记白名单、偏好衰减与封顶、闰日、暂停、删除、90 天滚动、重启和事务回滚")

@@ -8,7 +8,7 @@ from PyQt6.QtCore import QRect, Qt, pyqtSignal
 from PyQt6.QtGui import QPainter
 from PyQt6.QtWidgets import QWidget
 
-from .visits import PICKUP, ROUTES
+from .visits import PICKUP, ROUTES, VISITS
 from .decor import THEMES, draw_corner
 from .floorplan import anchors, bounds, enabled, paint_item, placement, valid_positions
 
@@ -214,7 +214,7 @@ class LivingCorner(QWidget):
 
     def target(self, geo, purpose):
         width = self.pet.width()
-        if purpose in ("request", "welcome", "bring", "cuddle"):
+        if purpose == "request" or purpose in VISITS:
             # Approach the front of the desktop without tracking the user's cursor.
             return self.pet._bounded_x(geo.center().x()-width//2, geo), geo.bottom()+1
         pts = anchors(geo, width, self.settings)
@@ -299,7 +299,7 @@ class LivingCorner(QWidget):
         resting = self.docked and pet.sm.current in ("sleep", "dozy")
         if self.asking and not pet.sm.roaming:
             self.cancel_trip()
-        if not (resting or (self.trip and self.trip not in ("welcome", "cuddle")) or self.chasing or self.meal or self.asking
+        if not (resting or (self.trip and self.trip not in ("welcome", "cuddle", "paw")) or self.chasing or self.meal or self.asking
                 or time.monotonic() < self.satisfied_until or self.settings.mode == "pin"):
             self.hide()
             return 0

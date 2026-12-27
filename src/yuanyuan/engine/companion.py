@@ -262,6 +262,11 @@ class CompanionPanel(AnchoredTool):
         footer = row()
         if "corner" in actions:
             attach(footer, "corner", QPushButton("生活角"), 25, True)
+        if "journal" in actions:
+            footer.setSpacing(2)
+            attach(footer, "journal", QPushButton("日记"), 25, True)
+            self.buttons["journal"].setAccessibleName("陪伴日记")
+            self.buttons["journal"].setToolTip("陪伴日记 · 查看习惯和管理本地记忆")
         for key, label in [('toggle_silent','暂时隐藏'), ('recent','提醒中心'), ('quit','退出桌宠')]:
             attach(footer, key, QPushButton(label), 25, True)
         self.buttons["recent"].hide()
@@ -348,7 +353,7 @@ class CompanionPanel(AnchoredTool):
         corner = getattr(self.window, "corner", None)
         if corner and corner.visits and corner.visits.offer:
             return {"welcome": "等到你啦，真开心！", "cuddle": "想蹭蹭你的手。",
-                    "bring": "想和你一起玩球！"}[corner.visits.offer]
+                    "bring": "想和你一起玩球！", "paw": "给你一只小爪爪。"}[corner.visits.offer]
         if corner and corner.asking:
             return "饭盆空了，帮我添粮吧。" if corner.asking == "food" else "水碗空了，帮我加水吧。"
         if corner and (corner.manual_water or corner.meal == "water"):
@@ -369,6 +374,11 @@ class CompanionPanel(AnchoredTool):
             return "想喝一口水……"
         if self.life.mood < 45:
             return "摸摸我的耳朵好不好？"
+        if "journal" in self.buttons and self.window.sm.roaming:
+            preference = self.life.journal.preference
+            if preference:
+                return {"pet": "还想再蹭蹭你的手。", "shake": "今天也来握个手吧？",
+                        "play_ball": "想和你再玩一次球！"}[preference]
         return "我就在这儿陪你。" if not self.window.sm.roaming else "今天也想和你玩！"
 
     def present(self):

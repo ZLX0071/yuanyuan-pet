@@ -11,6 +11,7 @@ import math
 import time
 
 from ..content.models import PetPack
+from .journal import Journal, KEY as JOURNAL_KEY
 
 DEFAULT_DECAY = {"hunger": 4.0, "hydration": 5.0, "mood": 3.0}  # 每小时
 DEFAULT_INTERACTIONS = {
@@ -36,6 +37,8 @@ class Evolution:
     def __init__(self, pack: PetPack, save):
         self.pack = pack
         self.save = save
+        self.journal = Journal(save) if getattr(getattr(pack, "path", None), "name", "") == "yuanyuan-silk" else None
+        self._pruned_on = None
         st = save.get("stats")
         if not isinstance(st, dict):
             st = {}
@@ -94,12 +97,25 @@ class Evolution:
     def missing_need(self) -> str | None:
         return self._priority(False)
 
+    def _commit(self, changes, kind=None, *, responding=False):
+        """Publish a new journal only after the matching interaction commits."""
+        journal = self.journal
+        if journal and journal.enabled and kind:
+            journal = journal.record(kind, responding=responding)
+            changes[JOURNAL_KEY] = journal.data
+        if changes:
+            self.save.set_many(changes)
+            self.journal = journal
+
+    def stroke(self):
+        self._commit({}, "stroke")
+
     def refill(self, kind: str) -> bool:
         """每碗最多一份，添满不会改变饱食、水分或互动奖励。"""
         if kind not in ("food", "water") or self.stock[kind]:
             return False
         stock = {**self.stock, kind: True}
-        self.save.set(STOCK_KEY, stock)
+        self._commit({STOCK_KEY: stock}, kind + "_refill")
         self.stock = stock
         return True
 
@@ -116,15 +132,15 @@ class Evolution:
                 return False
         elif kind is None or kind != self.need():
             return False
-        return self._restore(kind, 100.0 if manual else 80.0, from_bowl=False)
+        return self._restore(kind, 100.0 if manual else 80.0, from_bowl=False, manual=manual)
 
-    def _restore(self, kind: str, level: float, *, from_bowl: bool) -> bool:
+    def _restore(self, kind: str, level: float, *, from_bowl: bool, manual=False) -> bool:
         stats = self.as_dict()
         stats["hunger" if kind == "food" else "hydration"] = level
         changes = {"stats": stats, "last_seen": time.time()}
         if from_bowl:
             changes[STOCK_KEY] = {**self.stock, kind: False}
-        self.save.set_many(changes)
+        self._commit(changes, "drink" if manual else None)
         if from_bowl:
             self.stock = changes[STOCK_KEY]
         self.hunger, self.hydration = stats["hunger"], stats["hydration"]
@@ -192,7 +208,7 @@ class Evolution:
                 return ("__cooldown__", 0.0)
             changes[f"last_use_{interaction_id}"] = time.time()
         mood_gain = float(cfg.get("mood", 0))
-        bonus = responding and interaction_id in ("pet", "play_ball")
+        bonus = responding and interaction_id in ("pet", "play_ball", "shake")
         if self.mood < 30:
             mood_gain *= 0.5  # 心情低落：蔫了，互动效果减半（数值耦合）
         stats = {
@@ -201,7 +217,8 @@ class Evolution:
             "mood": max(0.0, min(100.0, self.mood + mood_gain + (5 if bonus else 0))),
             "intimacy": min(100.0, self.intimacy + float(cfg.get("intimacy", 0)) * gain_mul + int(bonus)),
         }
-        self.save.set_many({**changes, "stats": stats, "last_seen": time.time()})
+        self._commit({**changes, "stats": stats, "last_seen": time.time()},
+                     interaction_id, responding=responding)
         self.hunger, self.mood, self.intimacy = stats["hunger"], stats["mood"], stats["intimacy"]
         state = cfg.get("state")
         duration = float(cfg.get("duration_s", 0)) or None
@@ -231,7 +248,12 @@ class Evolution:
                 "mood": self.mood, "intimacy": self.intimacy}
 
     def save_stats(self) -> None:
-        self.save.set_many({"stats": self.as_dict(), "last_seen": time.time()})
+        changes = {"stats": self.as_dict(), "last_seen": time.time()}
+        today = datetime.date.today()
+        if self.journal and today != self._pruned_on:
+            changes[JOURNAL_KEY] = self.journal.data
+        self.save.set_many(changes)
+        self._pruned_on = today
 
     def summary(self) -> str:
         return f"饱食 {self.hunger:.0f} / 水分 {self.hydration:.0f} / 心情 {self.mood:.0f} / 亲密度 {self.intimacy:.0f}（{self.stage}）"

@@ -93,7 +93,7 @@ def exercise():
             assert all(b.isEnabled() for b in panel.supplies.values())
             grab(panel, "care")
             before = life.as_dict()
-            with patch.object(save, "set", side_effect=OSError("read only")):
+            with patch.object(save, "set_many", side_effect=OSError("read only")):
                 panel.supplies["food"].click()
                 assert "未保存" in panel.status() and not home.full("food")
             panel.supplies["food"].click()

@@ -1,0 +1,170 @@
+"""Exercise the companion diary with a temporary profile and simulated days."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PyQt6.QtCore import Qt
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
+
+
+def exercise():
+    from yuanyuan import app
+    from yuanyuan.engine.companion import CompanionPanel
+    from yuanyuan.engine.bubble import Bubble
+    from yuanyuan.engine.corner import Layout
+    from datetime import date, timedelta
+    from yuanyuan.engine.journal_dialog import JournalDialog
+    from yuanyuan.life.journal import Journal, KEY
+    import time
+
+    def drive():
+        qt = QApplication.instance()
+        panel = next(w for w in qt.topLevelWidgets() if isinstance(w, CompanionPanel))
+        bubble = next(w for w in qt.topLevelWidgets() if isinstance(w, Bubble))
+        pet = panel.window
+        sm, home, life = pet.sm, pet.corner, panel.life
+        visits = home.visits
+        visits.quiet = lambda: False
+        sm._decision_timer.stop()
+        pet._anim_timer.stop()
+        pet.restore_position(qt.primaryScreen())
+        sm.force("idle")
+        now = time.monotonic()
+        layout = Layout(mode="pin", positions={"toy": (.82, .9)})
+        home.commit(layout)
+        life.hunger, life.hydration = 80, 80
+        life.mood, life.intimacy = 74, 48
+        assert life.bond == "亲密伙伴" and life.visit_delay == 1500
+
+        def grab(widget, name):
+            if len(sys.argv) > 1:
+                assert widget.grab().save(str(Path(sys.argv[1]) / (name+".png")))
+
+        def day(n):
+            return (date.today()-timedelta(days=n)).isoformat()
+
+        save = life.save
+        pet.actions["panel"]()
+        QTest.qWait(60)
+        panel.buttons["journal"].click()
+        QTest.qWait(60)
+        dlg = next(w for w in qt.topLevelWidgets() if isinstance(w, JournalDialog))
+        assert dlg.isVisible() and not dlg.cards and not dlg.clear.isEnabled()
+        grab(dlg, "empty")
+        seed = {day(0): {"shake": 2, "feed": 1}, day(1): {"play_ball": 2, "drink": 1},
+                day(2): {"shake": 3, "focus_done": 1}, day(3): {"pet": 2},
+                day(4): {"water_refill": 1}, day(5): {"focus_done": 2}}
+        save.set(KEY, {"enabled": True, "days": seed, "replies": {day(1): 1}})
+        life.journal = Journal(save)
+        dlg.check_new()
+        QTest.qWait(60)
+        assert list(dlg.cards) == list(seed) and life.journal.preference == "shake"
+        assert dlg.scroll.verticalScrollBar().maximum() > 0
+        grab(dlg, "diary")
+        dlg.filters["照料"].click()
+        assert list(dlg.cards) == [day(0), day(1), day(4)]
+        dlg.filters["专注"].click()
+        assert list(dlg.cards) == [day(2), day(5)]
+        dlg.cards[day(2)].click()
+        assert dlg.confirm.isVisible() and "整篇" in dlg.question.text()
+        QTest.keyClick(dlg, Qt.Key.Key_Escape)
+        assert not dlg.confirm.isVisible() and dlg.isVisible()
+        dlg.filters["互动"].click()
+        dlg.resize(410, 500)
+        dlg.details.click()
+        QTest.qWait(70)
+        grab(dlg, "small")
+        dlg.reject()
+        pet.actions["panel"]()
+        QTest.qWait(60)
+        grab(panel, "panel")
+        panel.hide()
+        bubble.hide()
+        print("通过：窗口入口、空白日记、分类、跨日偏好、删除取消")
+        with patch("time.monotonic", lambda: now):
+            visits.observe(0, now)
+            sm.force("idle")
+            sm._last_interaction = now-2200
+            sm._last_auto = now-9
+            for _ in range(1300):
+                now += 1/30
+                sm._tick()
+                pet._tick()
+                if visits.line:
+                    break
+            assert visits.offer == "paw" and sm._gesture == "thanks", (visits.offer, sm.current)
+            grab(pet, "paw")
+            QTest.mouseClick(pet, Qt.MouseButton.LeftButton)
+            assert not visits.offer and life.intimacy == 50
+            assert Journal(save).days[day(0)]["shake"] == 3
+            assert Journal(save).replies[day(0)] == 1
+        print("通过：养成后主动递爪、回应、亲密度与日记同步")
+        tray = qt.findChild(QSystemTrayIcon)
+        next(a for a in tray.contextMenu().actions() if a.text() == "陪伴日记…").trigger()
+        assert dlg.isVisible()
+        before = life.as_dict()
+        with patch.object(save, "set_many", side_effect=OSError("readonly")):
+            dlg.toggle.click()
+            assert life.journal.enabled and dlg.message.isVisible()
+            try:
+                life.do("feed")
+            except OSError:
+                pass
+            else:
+                raise AssertionError("missing save error")
+            assert life.as_dict() == before and life.journal.days == Journal(save).days
+            dlg.clear.click()
+            dlg.remove.click()
+            assert "保留" in dlg.message.text() and life.journal.days
+        dlg.cancel.click()
+        dlg.toggle.click()
+        assert not Journal(save).enabled and not life.journal.preference
+        life.stroke()
+        assert "stroke" not in Journal(save).days[day(0)]
+        dlg.toggle.click()
+        assert life.journal.preference == "shake"
+        dlg.clear.click()
+        life.stroke()
+        dlg.remove.click()
+        assert "重新确认" in dlg.message.text() and not dlg.confirm.isVisible()
+        dlg.check_new()
+        assert Journal(save).days[day(0)]["stroke"] == 1
+        dlg.cards[day(2)].click()
+        dlg.remove.click()
+        assert day(2) not in Journal(save).days and not life.journal.preference
+        dlg.clear.click()
+        dlg.remove.click()
+        assert not Journal(save).days and not life.journal.replies and not dlg.cards
+        assert life.as_dict() == before
+        life.do("focus_done")
+        life.stock["water"] = False
+        assert life.refill("water") and not life.refill("water")
+        assert Journal(save).days[day(0)] == {"focus_done": 1, "water_refill": 1}
+        print("通过：托盘、只读回滚、暂停、轻抚、单日删除与清空")
+        qt.aboutToQuit.emit()
+        return 0
+
+    with patch.object(QApplication, "exec", staticmethod(drive)), patch.object(QSystemTrayIcon, "showMessage"), \
+            patch.object(app.ForegroundPoller, "is_fullscreen", return_value=False):
+        assert app.main(["--smoke", "60"]) == 0
+
+
+
+if __name__ == "__main__":
+    # Windows keeps Qt's single-instance lock open until the application process exits.
+    if os.environ.get("YY_DIARY_CHILD") == "1" and os.environ.get("YUANYUAN_PROFILE"):
+        exercise()
+    else:
+        with tempfile.TemporaryDirectory() as folder:
+            env = dict(os.environ, YUANYUAN_PROFILE=folder, YY_DIARY_CHILD="1")
+            subprocess.run([sys.executable, __file__, *sys.argv[1:]], env=env,
+                           check=True, timeout=45)
+            logs = list((Path(folder) / "data/logs").glob("*.log"))
+            assert logs and all("Traceback" not in p.read_text(encoding="utf-8") for p in logs)

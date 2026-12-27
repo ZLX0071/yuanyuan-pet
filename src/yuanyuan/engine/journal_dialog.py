@@ -1,0 +1,329 @@
+"""A local, day-by-day view of interactions. No chat or sensor data."""
+from datetime import date, timedelta
+import sqlite3
+
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtWidgets import (QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel,
+                             QPushButton, QScrollArea, QVBoxLayout, QWidget)
+
+from ..life.journal import LABELS, WINDOW
+from .journal_art import icon
+
+TEMPER = {
+    "pet": ("爱撒娇", "我会多来蹭蹭你，等你摸摸我的头。"),
+    "shake": ("握手小能手", "我会主动递爪，等你来握手。"),
+    "play_ball": ("小球迷", "玩具开着、吃饱喝足时，我会多叼球来找你。"),
+}
+CATEGORIES = {
+    "全部": tuple(LABELS), "互动": ("pet", "stroke", "shake", "play_ball"),
+    "照料": ("feed", "drink", "bath", "food_refill", "water_refill"), "专注": ("focus_done",),
+}
+STORIES = {
+    "pet": ("你摸摸我的头，我眯起眼睛。", "今天也有你温柔的摸摸。"),
+    "stroke": ("你的手在我脸颊上轻轻扫过。", "蹭蹭你的手，心里暖乎乎的。"),
+    "shake": ("你伸出手，我也把爪爪交给你。", "今天我们又有了握手的小默契。"),
+    "play_ball": ("我们一起玩了球，我的尾巴都摇起来了。", "小球一抛，我就想跑向你。"),
+    "feed": ("你来喂我吃饭啦。", "碗里有好吃的，是你喂我的。"),
+    "drink": ("你给我喂了水，咕嘟咕嘟。", "喝了一口你喂的水，真舒服。"),
+    "bath": ("你帮我洗了澡，毛毛又蓬松了。", "洗完澡，我是一朵小白云。"),
+    "food_refill": ("你替我添好了下一顿的粮。", "饭盆里又有你添的粮啦。"),
+    "water_refill": ("你把我的小水碗添满了。", "新添的水亮晶晶的。"),
+    "focus_done": ("你完成了专注，我陪你歇一会儿。", "又一起度过了一段专心的时光。"),
+}
+STYLE = """
+QDialog, QWidget#paper { background:#fcf8ef; }
+QLabel { background:transparent; color:#493b32; font-size:13px; }
+QLabel#title { font-size:23px; font-weight:700; }
+QLabel#muted { color:#716457; font-size:12px; }
+QLabel#day { color:#31594d; font-size:13px; font-weight:600; }
+QLabel#story { font-size:15px; font-weight:600; }
+QFrame#hero { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #25494b,stop:1 #426d5e); border-radius:17px; }
+QFrame#hero QLabel { color:#eef9eb; }
+QFrame#hero QLabel#name { color:#ffe0a2; font-size:18px; font-weight:650; }
+QFrame#card { background:#fffefa; border:1px solid #ede3d5; border-radius:15px; }
+QFrame#confirm { background:#f8e6d9; border-radius:11px; }
+QPushButton { background:#f1ebdf; color:#574539; border-radius:9px; font-size:13px; padding:7px 12px; }
+QPushButton:hover { background:#e6ddca; }
+QPushButton:checked, QPushButton#primary { background:#305d50; color:white; }
+QPushButton#link { color:#796856; background:transparent; padding:6px 8px; font-size:12px; }
+QPushButton#link:hover { background:#f8e6da; color:#893e30; }
+QPushButton#danger { background:#944936; color:white; }
+QPushButton:disabled { color:#958d80; }
+QPushButton:focus { border:2px solid #ce9550; padding:5px 10px; }
+QScrollArea { background:transparent; border:0; }
+QScrollBar:vertical { background:transparent; width:9px; }
+QScrollBar::handle:vertical { background:#c9c2b3; border-radius:4px; min-height:30px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
+"""
+
+
+def label(text, style="", wrap=False):
+    widget = QLabel(text)
+    widget.setTextFormat(Qt.TextFormat.PlainText)
+    widget.setObjectName(style)
+    widget.setWordWrap(wrap)
+    return widget
+
+
+def button(text, callback, style=""):
+    widget = QPushButton(text)
+    widget.setObjectName(style)
+    widget.setAutoDefault(False)
+    widget.setCursor(Qt.CursorShape.PointingHandCursor)
+    widget.clicked.connect(callback)
+    return widget
+
+
+def picture(kind, size):
+    widget = QLabel()
+    widget.setPixmap(icon(kind, size))
+    widget.setFixedSize(size, size)
+    return widget
+
+
+def habit(journal):
+    if not journal.enabled:
+        return "记忆已暂停", "旧日记仍可查看。暂停期间不记录，也不按偏好发出邀请。"
+    favorite = journal.preference
+    if not favorite:
+        return "还在认识你", "最近 14 天里，多陪我摸摸、握手或玩球。跨天积累后，我会慢慢养成习惯。"
+    start = (date.today()-timedelta(days=WINDOW-1)).isoformat()
+    kinds = ("pet", "stroke") if favorite == "pet" else (favorite,)
+    days = sum(any(row.get(k) for k in kinds) for d, row in journal.days.items() if d >= start)
+    name, reaction = TEMPER[favorite]
+    action = {"pet": "你摸了摸我", "shake": "我们握了手", "play_ball": "我们一起玩了球"}[favorite]
+    return name, f"近 14 天里，有 {days} 天{action}。{reaction}"
+
+
+class JournalDialog(QDialog):
+    def __init__(self, life):
+        super().__init__()
+        self.life = life
+        self.setWindowTitle("缘缘的陪伴日记")
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
+        self.setStyleSheet(STYLE)
+        self.setMinimumSize(396, 410)
+        screen = self.screen().availableGeometry()
+        self.resize(min(564, screen.width()-32), min(703, screen.height()-70))
+        self.pending = None
+        self.filter = "全部"
+        self.cards = {}
+        box = QVBoxLayout(self)
+        box.setContentsMargins(18, 16, 18, 15)
+        box.setSpacing(11)
+        top = QHBoxLayout()
+        top.addWidget(picture("book", 38))
+        top.addWidget(label("陪伴日记", "title"))
+        top.addStretch()
+        self.toggle = button("", self.toggle_memory)
+        top.addWidget(self.toggle)
+        box.addLayout(top)
+
+        self.hero = QFrame()
+        self.hero.setObjectName("hero")
+        row = QHBoxLayout(self.hero)
+        row.setContentsMargins(15, 13, 17, 13)
+        row.setSpacing(13)
+        self.avatar = picture("book", 60)
+        row.addWidget(self.avatar)
+        intro = QVBoxLayout()
+        intro.setSpacing(5)
+        self.name = label("", "name")
+        self.description = label("", wrap=True)
+        intro.addWidget(self.name)
+        intro.addWidget(self.description)
+        row.addLayout(intro, 1)
+        box.addWidget(self.hero)
+
+        filters = QHBoxLayout()
+        filters.setSpacing(5)
+        self.filters = {}
+        group = QButtonGroup(self)
+        for title in CATEGORIES:
+            tab = button(title, lambda _, key=title: self.select(key))
+            tab.setCheckable(True)
+            group.addButton(tab)
+            filters.addWidget(tab)
+            self.filters[title] = tab
+        self.filters[self.filter].setChecked(True)
+        filters.addStretch()
+        self.count = label("", "muted")
+        filters.addWidget(self.count)
+        box.addLayout(filters)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        box.addWidget(self.scroll, 1)
+        self.confirm = QFrame()
+        self.confirm.setObjectName("confirm")
+        row = QHBoxLayout(self.confirm)
+        self.question = label("", wrap=True)
+        self.cancel = button("取消", self.cancel_delete)
+        self.remove = button("删除", self.delete, "danger")
+        row.addWidget(self.question, 1)
+        row.addWidget(self.cancel)
+        row.addWidget(self.remove)
+        self.confirm.hide()
+        box.addWidget(self.confirm)
+        self.message = label("", "day", True)
+        self.message.hide()
+        box.addWidget(self.message)
+        self.info = label("只在本机按天记录最近 90 天的互动次数，随存档备份。不读聊天内容，不发送给 AI。", "muted", True)
+        box.addWidget(self.info)
+        bottom = QHBoxLayout()
+        self.clear = button("清空日记", lambda: self.ask(None), "link")
+        self.details = button("如何记忆", self.explain)
+        self.details.setCheckable(True)
+        bottom.addWidget(self.clear)
+        bottom.addStretch()
+        bottom.addWidget(self.details)
+        bottom.addWidget(button("关闭", self.reject, "primary"))
+        box.addLayout(bottom)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.check_new)
+        self.snapshot = None
+
+    def open_page(self):
+        self.refresh()
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self.timer.start(1000)
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        self.cancel_delete()
+        self.message.hide()
+        super().hideEvent(event)
+
+    def keyPressEvent(self, event):
+        if self.confirm.isVisible() and event.key() == Qt.Key.Key_Escape:
+            self.cancel_delete()
+            return
+        super().keyPressEvent(event)
+
+    def explain(self, checked):
+        if checked:
+            self.info.setText("近 14 天至少跨两天互动三次才会形成偏好。轻抚也算摸摸，每类每天最多计三次，最近的分量更大。偏好接近时暂不偏向哪一种。删除后会重新判断，不改变亲密度或已有备份。")
+        else:
+            self.info.setText("只在本机按天记录最近 90 天的互动次数，随存档备份。不读聊天内容，不发送给 AI。")
+
+    def check_new(self):
+        if self.snapshot != (self.life.journal, date.today()):
+            self.refresh(keep=True)
+
+    def select(self, title):
+        self.filter = title
+        self.message.hide()
+        self.refresh()
+
+    def report(self, message):
+        self.message.setText(message)
+        self.message.show()
+
+    def toggle_memory(self):
+        journal = self.life.journal
+        try:
+            journal.set_enabled(not journal.enabled)
+        except (OSError, sqlite3.Error):
+            self.report("设置未保存，请检查存档后重试。")
+            return
+        self.message.hide()
+        self.refresh(keep=True)
+
+    def ask(self, day):
+        self.confirm_snapshot = self.life.journal.data
+        self.pending = day
+        what = "全部日记和习惯" if day is None else day + " 的整篇日记"
+        self.question.setText("删除" + what + "？此操作无法撤销。")
+        self.message.hide()
+        self.confirm.show()
+        self.cancel.setFocus()
+
+    def cancel_delete(self):
+        self.pending = None
+        self.confirm.hide()
+
+    def delete(self):
+        if not self.confirm.isVisible():
+            return
+        journal = self.life.journal
+        if journal.data != self.confirm_snapshot:
+            self.refresh(keep=True)
+            self.report("刚刚有新记录，请重新确认要删除的日记。")
+            return
+        day = self.pending
+        try:
+            journal.clear() if day is None else journal.forget(day)
+        except (OSError, sqlite3.Error):
+            self.report("删除未保存，日记已保留，请检查存档后重试。")
+            return
+        self.refresh(keep=True)
+        self.report("日记和习惯已清空。" if day is None else "这一天已删除，习惯已重新计算。")
+
+    def refresh(self, keep=False):
+        self.cancel_delete()
+        journal = self.life.journal
+        today = date.today()
+        self.snapshot = (journal, today)
+        name, description = habit(journal)
+        self.name.setText(name)
+        self.description.setText(description)
+        self.avatar.setPixmap(icon(journal.preference or "book", 60))
+        self.toggle.setText("暂停记忆" if journal.enabled else "恢复记忆")
+        paper = QWidget()
+        paper.setObjectName("paper")
+        cards = QVBoxLayout(paper)
+        cards.setContentsMargins(0, 0, 3, 0)
+        cards.setSpacing(9)
+        self.cards = {}
+        days, replies = journal.days, journal.replies
+        self.clear.setEnabled(bool(days))
+        variants = {}
+        for day in sorted(days, reverse=True):
+            counts = {k: days[day][k] for k in CATEGORIES[self.filter] if k in days[day]}
+            if not counts:
+                continue
+            stamp = date.fromisoformat(day)
+            major = max(counts, key=counts.get)
+            kind = "focus" if major == "focus_done" else "pet" if major == "stroke" else major
+            card = QFrame()
+            card.setObjectName("card")
+            row = QHBoxLayout(card)
+            row.setContentsMargins(13, 11, 10, 12)
+            row.setSpacing(12)
+            row.addWidget(picture(kind if kind in (*TEMPER, "focus") else "care", 40))
+            body = QVBoxLayout()
+            body.setSpacing(5)
+            heading = QHBoxLayout()
+            weekday = "一二三四五六日"[stamp.weekday()]
+            tag = "今天" if stamp == today else "昨天" if (today-stamp).days == 1 else "周"+weekday
+            heading.addWidget(label(f"{tag}   {stamp.month} 月 {stamp.day} 日", "day"))
+            heading.addStretch()
+            forget = button("删除", lambda _, d=day: self.ask(d), "link")
+            forget.setAccessibleName("删除整篇日记 "+day)
+            heading.addWidget(forget)
+            body.addLayout(heading)
+            variant = variants.get(major, stamp.toordinal() % 2)
+            story = STORIES[major][variant]
+            variants[major] = 1 - variant
+            body.addWidget(label(story, "story", True))
+            summary = [f"{LABELS[k]} {n} 次" for k, n in counts.items()]
+            if replies.get(day) and self.filter in ("全部", "互动"):
+                summary.append(f"其中回应邀请 {replies[day]} 次")
+            body.addWidget(label("  ·  ".join(summary), "muted", True))
+            row.addLayout(body, 1)
+            cards.addWidget(card)
+            self.cards[day] = forget
+        self.count.setText(f"{len(self.cards)} 天")
+        if not self.cards:
+            cards.addStretch()
+            empty = label("还没有这类记录" if days else "和缘缘的第一篇日记", "story")
+            hint = ("试试其他分类吧。" if days else "摸摸头、握握手，或陪缘缘玩一次球。"
+                    if journal.enabled else "恢复记忆后，新的互动会记在这里。")
+            for item in (picture("book", 60), empty, label(hint, "muted", True)):
+                cards.addWidget(item, 0, Qt.AlignmentFlag.AlignCenter)
+        cards.addStretch()
+        position = self.scroll.verticalScrollBar().value() if keep else 0
+        self.scroll.setWidget(paper)
+        self.scroll.verticalScrollBar().setValue(position)

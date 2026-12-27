@@ -4,7 +4,7 @@ import time
 from ..sense.presence import Presence
 
 PICKUP = "pick_up_ball"
-VISITS = ("bring", "cuddle", "welcome")
+VISITS = ("bring", "cuddle", "welcome", "paw")
 ROUTES = (PICKUP, *VISITS)
 
 
@@ -19,6 +19,7 @@ class Visits:
         self.line = ""
         self.expires = 0.
         self.last = None
+        self.streak = 0
         home.visits = self
 
     @property
@@ -56,8 +57,17 @@ class Visits:
         can_play = (settings.toy and settings.autoplay and self.life.mood >= 45
                     and self.life.hunger >= 40 and self.life.hydration >= 35)
         play = can_play and (self.last == "cuddle" or (not self.last and self.life.mood >= 70))
+        kind = "bring" if play else "cuddle"
+        # Keep an occasional alternative, and let hunger, mood and toy settings win.
+        preference = self.life.journal.preference if self.life.journal else None
+        favorite = {"pet": "cuddle", "shake": "paw", "play_ball": "bring"}.get(preference)
+        if favorite and self.life.mood >= 45:
+            if favorite == self.last and self.streak >= 2:
+                kind = "bring" if favorite == "cuddle" and can_play else "cuddle"
+            elif favorite != "bring" or can_play:
+                kind = favorite
         self.next_invite = now + 3600
-        self.pet.return_home(PICKUP if play else "cuddle")
+        self.pet.return_home(PICKUP if kind == "bring" else kind)
         return True
 
     def arrive(self, purpose):
@@ -72,6 +82,7 @@ class Visits:
         self.offer = purpose
         self.expires = time.monotonic()+11
         if purpose != "welcome":
+            self.streak = self.streak + 1 if self.last == purpose else 1
             self.last = purpose
 
     def stop(self):
@@ -101,6 +112,9 @@ class Visits:
             close = self.life.intimacy >= 40
             if self.offer == "bring":
                 self.line = "球球叼来啦，点我一起玩！" if close else "点我扔个球，好吗？"
+            elif self.offer == "paw":
+                self.line = "爪爪准备好啦，点我握个手！"
+                self.pet.sm._start_gesture("thanks", now)
             elif self.offer == "welcome":
                 self.line = "终于等到你啦，点我抱抱！" if close else "欢迎回来！点我摸摸头吧。"
                 self.pet.sm._start_gesture("wave", now)
