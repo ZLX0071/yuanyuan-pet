@@ -182,6 +182,8 @@ def _make_tray(app: QApplication, actions: dict, reminders: ReminderScheduler,
         act = QAction(label, menu)
         act.triggered.connect(lambda _=False, k=key: actions[k]())
         menu.addAction(act)
+    if "throw" in actions:
+        menu.addAction("手动抛球…").triggered.connect(lambda: actions["throw"]())
     chat = QAction("跟缘缘说话", menu)
     chat.triggered.connect(lambda: actions["chat"]())
     menu.addAction(chat)
@@ -984,7 +986,8 @@ def _run(argv, app, log_file):
             on_interact("pet")
         last_pat = now
 
-    def on_interact(iid: str, *, responding=False) -> bool:
+    def on_interact(iid: str, *, responding=False, delivered=False) -> bool:
+        window.game.stop()
         bubble.hide()
         sm.note_interaction()  # 菜单交互重置闲置/睡觉计时
         try:
@@ -996,7 +999,7 @@ def _run(argv, app, log_file):
             bubble.place_above(window.frameGeometry())
             bubble.show_text("（刚刚才做过啦，休息一下嘛）", 5)
             return False
-        fetching = (iid == "play_ball" and result and result[0] == "play" and
+        fetching = delivered or (iid == "play_ball" and result and result[0] == "play" and
                     not focus.on and window.play_fetch())
         if result and result[0] and not fetching:
             if iid == "feed" and window.corner:
@@ -1102,6 +1105,7 @@ def _run(argv, app, log_file):
         if not commit_focus(before, now):
             return
         if focus.on:
+            window.game.stop()
             sm.force(pack.default_state)
         else:
             panel.show_feedback(feedback)
@@ -1311,6 +1315,15 @@ def _run(argv, app, log_file):
                 if not silent["on"] and not fullscreen["on"] and not focus.on:
                     bubble.show_text("细微动作设置仅本次有效，请检查存档。", 4)
 
+        def throw_ball():
+            if not window.isVisible():
+                recall()
+            bubble.hide()
+            if not window.game.prepare() and focus.on:
+                bubble.show_text("专注结束后再一起玩吧。", 2)
+
+        actions["throw"] = throw_ball
+        actions["delivered"] = lambda: on_interact("play_ball", delivered=True)
         actions["available_gestures"] = sm.gestures
         actions.update(subtle_enabled=lambda: sm.subtle_motion, set_subtle=set_subtle)
         actions.update(pace=open_pace, journal=open_journal, stroke=remember_stroke, quiet=quiet_company, is_quiet=is_quiet)

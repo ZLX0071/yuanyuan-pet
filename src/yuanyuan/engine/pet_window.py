@@ -14,6 +14,7 @@ from ..content.models import PetPack
 from .animator import StateMachine
 from .body_motion import chase_progress, chase_transfer, paint_body
 from .fetch import FetchBall
+from .fetch_game import FetchGame
 from .gait import Gait
 from .physics import VerticalPhysics
 from .portrait import paint_portrait
@@ -78,6 +79,7 @@ class PetWindow(QWidget):
         self.badge.clicked.connect(lambda: self.actions["recent"]())
         self.corner = None
         self.ball = FetchBall()
+        self.game = FetchGame(self)
         self.gait = Gait(sm)
         self.setMouseTracking(self.gait.enabled)
         self._stroke_side = 0
@@ -107,6 +109,8 @@ class PetWindow(QWidget):
             self.badge.move(max(0, self.width() - 25), 1)
 
     def _on_state_changed(self, _old, _new) -> None:
+        if not self.game.switching:
+            self.game.stop(reset=False)
         self.ball.hide()
         self._step_remainder = 0.0
         self._last_tick = time.monotonic()
@@ -126,6 +130,7 @@ class PetWindow(QWidget):
         self._anim_timer.start(33)
 
     def hideEvent(self, event) -> None:
+        self.game.stop()
         self._anim_timer.stop()
         if self.corner is not None:
             self.corner.cancel_trip()
@@ -145,6 +150,7 @@ class PetWindow(QWidget):
 
     def apply_size(self, w: int, h: int) -> None:
         """成长时围绕脚底中心缩放。"""
+        self.game.stop()
         cx, bottom = self.x() + self.width() // 2, self.y() + self.height()
         self.resize(w, h)
         self.move(self._bounded_x(cx - w // 2, self._current_geo()), bottom - h)
@@ -160,6 +166,7 @@ class PetWindow(QWidget):
     def restore_position(self, screen=None):
         """显式召回时停在指定屏幕，普通恢复只修正越界位置。"""
         if screen is not None:
+            self.game.stop()
             self._screen_name = screen.name()
             if self.corner is not None:
                 self.corner.cancel_trip()
@@ -225,6 +232,7 @@ class PetWindow(QWidget):
         self._walk_dir = direction
 
     def return_home(self, purpose="manual"):
+        self.game.stop()
         if not self.gait.enabled or self._moved:
             self.go_home(purpose)
             return
@@ -263,6 +271,7 @@ class PetWindow(QWidget):
         return True
 
     def take_walk(self, *, automatic=False) -> bool:
+        self.game.stop()
         state = next((name for name, st in self.pack.states.items() if st.speed), None)
         self._home_x = None
         self.ball.hide()
@@ -324,7 +333,10 @@ class PetWindow(QWidget):
         falling = self._physics.mode == "falling"
         if self._press_pos is None:
             floor = geo.bottom() + 1 - lift
-            if falling:
+            if self.game.phase:
+                self.gait.transitioning(now)
+                self.game.tick(now, geo)
+            elif falling:
                 bottom = self._physics.update(self.y() + self.height(), float(floor))
                 self.move(self._bounded_x(self.x(), geo), round(bottom) - self.height())
             elif self.gait.transitioning(now):
@@ -380,7 +392,7 @@ class PetWindow(QWidget):
         watching = now < self._look_until
         turning = self.gait.glance(self._look_target if watching else 0., dt,
                                    self._look_pitch if watching else 0.)
-        active = (turning or falling or state.speed or self.gait.route or self._moved
+        active = (self.game.phase or turning or falling or state.speed or self.gait.route or self._moved
                   or self.sm.gesturing or self.sm.current in ("play", "pet", "shake", "excited")
                   or now - self._touch_time < 0.8)
         interval = 33 if active else (200 if self.sm.current == "sleep" else 125)
@@ -404,7 +416,7 @@ class PetWindow(QWidget):
         now = time.monotonic()
         if self.gait.enabled:
             visits = self.corner.visits if self.corner else None
-            pm, face = self.gait.sample(now, self._walk_dir, carrying=bool(visits and visits.carrying))
+            pm, face = self.gait.sample(now, self._walk_dir, carrying=self.game.carrying or bool(visits and visits.carrying))
         else:
             pm = self.sm.current_pixmap()
             face = self._walk_dir if self.pack.states[self.sm.current].speed else 1
@@ -472,11 +484,11 @@ class PetWindow(QWidget):
         if current == "walk":
             visits = self.corner.visits if self.corner else None
             pm, clip, offset, departure = self.gait.departure(
-                pm, now, bool(visits and visits.carrying),
-                self.ball.isVisible() or self._home_x is not None)
+                pm, now, self.game.carrying or bool(visits and visits.carrying),
+                self.ball.isVisible() or self.game.carrying or self._home_x is not None)
             if (self.ball.isVisible() and clip == "run" and len(self.sm.pixmaps["rise"]) == 5
                     and len(self.sm.pixmaps.get("catch", ())) == 4):
-                elapsed = now-self.ball.t0
+                elapsed = self.game.chase_time(now)
                 standing = self.sm.pixmaps["rise"][-1]
                 if elapsed > 1.54:
                     painter.translate(-self.gait.offset_x*self.width()/self.gait.WIDTH, 0)
@@ -490,7 +502,7 @@ class PetWindow(QWidget):
                     # assume a planted run key and would cut airborne legs.
                     departure = standing, u if u >= .72 else u*.24
             painter.translate((offset-self.gait.offset_x)*self.width()/self.gait.WIDTH, 0)
-            transfer = chase_transfer(now-self.ball.t0) if self.ball.isVisible() else 0.
+            transfer = chase_transfer(self.game.chase_time(now)) if self.ball.isVisible() else 0.
             return paint_body(painter, pm, clip, self.gait.contact_phase, offset,
                               departure, transfer=transfer)
         # Match the actual frame, including a gesture played while nominally idle.
@@ -589,6 +601,7 @@ class PetWindow(QWidget):
                 self.update()
 
     def mousePressEvent(self, e) -> None:
+        self.game.stop()
         self._reset_stroke()
         if e.button() == Qt.MouseButton.LeftButton:
             self._press_pos = e.globalPosition().toPoint()

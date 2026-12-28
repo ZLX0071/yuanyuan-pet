@@ -266,6 +266,9 @@ class CompanionPanel(AnchoredTool):
                 self.supplies[kind] = button
                 bowls.addWidget(button, 1)
                 window.corner.stock_changed.connect(button.refresh)
+            if "throw" in actions:
+                attach(bowls, "throw", QPushButton("手动抛球"), 36)
+                self.buttons["throw"].setToolTip("拖动小球，松手抛出。右键收起。")
         main = row(column)
         if 'drink' in actions:
             attach(main, 'drink', QPushButton('喂水'), 36)
@@ -433,6 +436,8 @@ class CompanionPanel(AnchoredTool):
         self.countdown.setText(f.clock(f.now()))
         self.buttons["pause_focus"].setVisible(f.on)
         self.buttons["pause_focus"].setText("继续专注" if f.paused else "暂停")
+        if "throw" in self.buttons:
+            self.buttons["throw"].setVisible(not f.on)
         if "drink" in self.buttons:
             self.buttons["drink"].setVisible(not f.on)
         self.buttons["walk"].setVisible(not f.on and "walk" in self.window.pack.states)

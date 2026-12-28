@@ -307,7 +307,7 @@ class LivingCorner(QWidget):
             return 0
         scale = pet.width()/161
         pts = anchors(geo, pet.width(), self.settings)
-        self.toy_visible = not (self.chasing or pet.ball.isVisible() or pet.sm.current == "play"
+        self.toy_visible = not (self.chasing or pet.game.phase or pet.ball.isVisible() or pet.sm.current == "play"
                                 or (self.visits and self.visits.carrying))
         scene = {k: pt for k, pt in pts.items() if enabled(self.settings, k)
                  and (k != "toy" or self.toy_visible) and (k != self.meal or pet.gait.route)}
