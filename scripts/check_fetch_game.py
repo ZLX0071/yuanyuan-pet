@@ -39,6 +39,9 @@ def exercise():
         toy = game.toy
         initial = life.journal.data
         assert game.phase == "aim" and toy.isVisible()
+        assert not toy._guide.geometry().intersects(pet.geometry())
+        assert not toy.geometry().intersects(pet.geometry())
+        assert toy.width() >= 42 and toy._diameter == pet.ball.diameter
         QTest.mouseClick(toy, Qt.MouseButton.RightButton)
         assert not game.phase and not toy.isVisible() and initial == life.journal.data
 

@@ -30,16 +30,16 @@ class _Guide(QWidget):
         _setup(self)
         self.text = ""
 
-    def hint(self, geo, pos, radius, text):
+    def hint(self, geo, pos, radius, text, pet_top):
         self.text = text
         font = self.font()
         font.setPixelSize(12)
         self.setFont(font)
         w = min(geo.width(), self.fontMetrics().horizontalAdvance(text) + 26)
         x = max(geo.left(), min(pos.x() - w//2, geo.right()+1-w))
-        y = pos.y() - radius - 38
+        y = min(pos.y() - radius - 38, pet_top - 38)
         if y < geo.top():
-            y = pos.y() + radius + 5
+            y = max(geo.top(), min(geo.bottom()-29, pos.y() + radius + 5))
         self.setGeometry(x, y, w, 30)
         self.show()
         self.update()
@@ -107,14 +107,17 @@ class ThrowToy(QWidget):
         # Hold the timeout from the initial press, even before dragging.
         return self._press is not None
 
-    def present(self, geo: QRect, center: QPoint, diameter: int):
+    def present(self, geo: QRect, center: QPoint, diameter: int, *, pet_rect=None):
         self.hide()
         self._area = QRect(geo)
-        self._diameter = max(16, min(80, round(diameter)))
+        self._pet_top = pet_rect.top() if pet_rect is not None else geo.bottom()
+        self._diameter = max(12, min(80, round(diameter)))
         self._radius = max(21, self._diameter//2 + 8)
         self.setFixedSize(2*self._radius, 2*self._radius)
         side = 1 if center.x() <= geo.center().x() else -1
         offset = max(64, round(3.2*self._diameter))
+        if pet_rect is not None:
+            offset = pet_rect.width()//2+self._radius+6
         self._place(center + QPoint(side*offset, round(.95*self._diameter)))
         self.show()
         self._hint("按住拖动，松手扔球  ·  右键取消")
@@ -140,7 +143,7 @@ class ThrowToy(QWidget):
             self._hint("再扔一次？  ·  右键收起")
 
     def _hint(self, text):
-        self._guide.hint(self._area, self._pos, self._radius, text)
+        self._guide.hint(self._area, self._pos, self._radius, text, self._pet_top)
 
     def _place(self, pos):
         bounds = self._area.adjusted(self._radius, self._radius, -self._radius, -self._radius)

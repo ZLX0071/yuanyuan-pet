@@ -58,7 +58,8 @@ class FetchGame:
         pet.move(self.origin, self.geo.bottom()+1-pet.height())
         self.phase = "aim"
         self.until = time.monotonic()+30
-        self.toy.present(self.geo, pet.geometry().center(), max(26, round(pet.width()*.23)))
+        pet.ball.diameter = max(12, round(pet.width()*74/pet.gait.WIDTH))
+        self.toy.present(self.geo, pet.geometry().center(), pet.ball.diameter, pet_rect=pet.geometry())
         return True
 
     def limit_target(self, target):
@@ -89,7 +90,6 @@ class FetchGame:
             self.stop()
             return
         self.phase = "chase"
-        pet.ball.diameter = max(12, round(pet.width()*74/pet.gait.WIDTH))
         pet.ball.throw_from(self.geo, point, target, now)
         reach = round(pet.width()*126/pet.gait.WIDTH)
         self.pickup = pet._bounded_x(pet.ball.end-pet.width()//2-sign*reach, self.geo)
