@@ -1,3 +1,18 @@
+## 本机双宠 Mac 构建
+
+白色卷毛缘缘与社区杏仁沿用各自的宠物目录和存档，面板和菜单可切换。此选项不改变社区版和 Windows 默认构建。仅在已有个人宠物包的 Mac 上使用。工作接口只在个人缘缘中启用，普通对话不附带历史消息和记忆，不自动触发工作接口。网络连接保留 HTTPS 主机名和证书校验，拒绝重定向。
+
+在干净检出中运行以下命令。OUT 为仓库外尚不存在的目录，ICON 为本机图标。可省略最后的 SERVICE 参数禁用工作服务。该文件必须在仓库外，仅含 base_url、model、address 三个字段。address 为公司网络提供的私网 IPv4，地址变化时重新构建。密钥仅从登录钥匙串读取。含本机图标和网络配置的构建不得公开分发。
+
+```sh
+python scripts/prepare_dual_mac.py "$OUT" "$ICON" "$SERVICE"
+python scripts/check_dual_mac.py "$OUT"
+(cd "$OUT" && python -m PyInstaller --noconfirm packaging/mac.spec)
+codesign --verify --deep --strict "$OUT/dist/缘缘桌宠.app"
+```
+
+可在设置中测试连接。手动执行成品的 --check-work-service 会发出一次固定问候并使用服务额度，不读取个人聊天记录。
+
 # 2.0.2 RC2 · 杏仁柯基 2.5D · 2026-12-28
 
 本阶段功能开发收尾。[双端构建源码](https://github.com/ZLX0071/yuanyuan-pet/commit/82cf7051e088437adbaa119078cefbb4c9ddd27f) · [Windows x64 验收与附件](https://github.com/ZLX0071/yuanyuan-pet/actions/runs/52137356668)。Mac arm64 和 Windows x64 采用同一提交 82cf7051e0。后续只更新交接记录。本次未合并 main，未创建公开 Release。

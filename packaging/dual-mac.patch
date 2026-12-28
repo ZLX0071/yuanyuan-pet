@@ -1,0 +1,388 @@
+--- a/src/yuanyuan/app.py
++++ b/src/yuanyuan/app.py
+@@ -76,7 +76,22 @@
+
+ FROZEN = getattr(sys, "frozen", False)
+ SOURCE_ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parents[2]
+-PROJ_ROOT = profile_root(SOURCE_ROOT, sys.platform, FROZEN, os.environ)
++COMMUNITY = profile_root(SOURCE_ROOT, sys.platform, FROZEN, os.environ)
++PERSONAL = COMMUNITY.with_name("YuanyuanPet")
++PICK = COMMUNITY / "data" / "local-pet-profile"
++CURLY = PERSONAL / "pets" / "yuanyuan-silk"
++CORGI = COMMUNITY / "pets" / "yuanyuan-silk"
++def choose_profile():
++    if "--pack" in sys.argv[:-1]:
++        selected = Path(sys.argv[sys.argv.index("--pack")+1])
++        return PERSONAL if selected.parent == PERSONAL / "pets" else COMMUNITY
++    try:
++        if PICK.read_text().strip() == "community":
++            return COMMUNITY
++    except OSError:
++        pass
++    return PERSONAL if (CURLY / "manifest.json").is_file() else COMMUNITY
++PROJ_ROOT = choose_profile()
+
+ APP_VERSION = "2.0.2"
+ PREVIEW = identity(APP_VERSION)
+@@ -258,8 +273,20 @@
+         except Exception:
+             pass
+
++    if argv == ["--check-work-service"]:
++        from yuanyuan.ai.provider import work_config
++        try:
++            cfg = work_config()
++            if not cfg:
++                return 2
++            reply, tokens = Provider(cfg).chat([{"role": "user", "content": "你好，请只回复OK"}])
++            print("AI connection OK", tokens, flush=True)
++            return 0 if reply.strip() else 1
++        except AIError as error:
++            print(error, flush=True)
++            return 1
+     app = QApplication([sys.argv[0], *argv])
+-    app.setApplicationName("缘缘桌宠·社区预览")
++    app.setApplicationName("缘缘桌宠·本机双宠")
+     app.setApplicationVersion(APP_VERSION)
+     app.setWindowIcon(QIcon(_tray_icon_pixmap()))
+     app.setQuitOnLastWindowClosed(False)
+@@ -343,7 +370,8 @@
+
+     sys.excepthook = exception_hook
+
+-    lock = QLockFile(str(PROJ_ROOT / "data" / "yuanyuan.lock"))
++    (COMMUNITY / "data").mkdir(parents=True, exist_ok=True)
++    lock = QLockFile(str(COMMUNITY / "data" / "yuanyuan.lock"))
+     while not lock.tryLock(200):
+         # 仅向持锁的进程发出无内容的召回请求，其他配置和新进程不接收。
+         valid, pid, _, _ = lock.getLockInfo()
+@@ -352,7 +380,7 @@
+                 explain_switch(PREVIEW)
+                 return 0
+             try:
+-                (PROJ_ROOT / "data" / f".recall-{pid}").touch(exist_ok=False)
++                (COMMUNITY / "data" / f".recall-{pid}").touch(exist_ok=False)
+             except FileExistsError:
+                 pass  # 合并连续双击
+             except OSError:
+@@ -373,11 +401,15 @@
+     try:
+         from yuanyuan.runtime_paths import community_pack
+         resources = Path(getattr(sys, "_MEIPASS", SOURCE_ROOT)) / "pets"
+-        pack: PetPack = load_pack(community_pack(args.pack, default_pack, resources))
++        pack: PetPack = load_pack(community_pack(args.pack, COMMUNITY / "pets", resources))
+     except PackError as e:
+         print(f"❌ 宠物包加载失败：{e}")
+         return 1
+     save = open_save(PROJ_ROOT / "data" / f"pet-{pack.name}.db", args.smoke)
++    if args.pack == CORGI:
++        pack.name = "杏仁"
++        if pack.personality and "prompt" in pack.personality:
++            pack.personality["prompt"] = pack.personality["prompt"].replace("你是缘缘", "你是杏仁")
+     if save is None:
+         return 1
+     interrupted = save.get("session_open") is True
+@@ -386,6 +418,10 @@
+     save.set("session_open", True)
+     # 记住这只宠物（P0-1）
+     try:
++        if not args.smoke:
++            tmp = PICK.with_suffix(".tmp")
++            tmp.write_text("personal" if PROJ_ROOT == PERSONAL else "community")
++            tmp.replace(PICK)
+         _remember_pack(config_path, pack.path.name, (default_pack / SILK_PACK) in packs)
+     except OSError as e:
+         print(f"⚠ 记不住上次宠物（{e}）", flush=True)
+@@ -404,7 +440,10 @@
+
+     # AI 层（T4.1）：配置缺失时优雅降级；holder 支持设置界面热替换
+     try:
+-        cfg = load_ai_config(PROJ_ROOT / "data" / "config.json")
++        from yuanyuan.ai.provider import work_config
++        personal_chat = (args.pack == CURLY and not args.smoke and
++            PERSONAL == Path.home() / "Library/Application Support/YuanyuanPet")
++        cfg = (work_config() if personal_chat else None) or load_ai_config(PROJ_ROOT / "data" / "config.json")
+     except AIError as e:
+         print(f"[AI] {e}")
+         cfg = None
+@@ -440,7 +479,7 @@
+         except AIError as e:
+             print(f"[AI] {e}")
+     if ai_holder["provider"]:
+-        print(f"[AI] 已接入 {ai_holder['provider'].model}（月度额度 {int(ai_holder['cfg']['monthly_token_budget']):,} tokens）")
++        print(f"[AI] 已配置 {ai_holder['provider'].model}（月度额度 {int(ai_holder['cfg']['monthly_token_budget']):,} tokens）")
+     else:
+         print("[AI] 未配置，可用本地口令")
+
+@@ -748,6 +787,9 @@
+                 + LISTEN_STYLE + (pet_memory.inject_block(save) if include_memory else ""))
+
+     def build_messages(user_text: str) -> list[dict]:
++        if (ai_holder["cfg"] or {}).get("keychain"):
++            return [{"role":"system","content":build_system(include_memory=False)},
++                    {"role":"user","content":user_text}]
+         history = pet_memory.history_rows(save)
+         return [{"role": "system", "content": build_system()}] + history[-6:] + \
+                [{"role": "user", "content": user_text}]
+@@ -943,6 +985,8 @@
+
+     def maybe_proactive(ev: str) -> None:
+         """T4.5 主动搭话：特定感知事件低频触发，每日上限来自宠物包 personality.proactive"""
++        if (ai_holder["cfg"] or {}).get("keychain"):
++            return
+         if blocked_speech() or ai_holder["provider"] is None:
+             return
+         max_n = int((pack.personality or {}).get("proactive", {}).get("max_per_day", 5))
+@@ -1326,6 +1370,11 @@
+
+         LivingCorner(window, save, lambda: fullscreen["on"],
+                      lambda: chat_window.isVisible() or other_busy(), life=evolution)
++    actions["pets"] = [
++        (label, args.pack == folder, lambda path=folder: switch_to(path))
++        for label, folder in [("缘缘 · 白色卷毛", CURLY), ("杏仁 · 柯基", CORGI)]
++        if (folder / "manifest.json").is_file()
++    ]
+     panel = CompanionPanel(window, evolution, actions, focus)
+     if supports_outfit:
+         panel.dress(outfit)
+@@ -1378,7 +1427,14 @@
+         menu_switch.clear()
+         pets_dir = PROJ_ROOT / "pets"
+         current = window.pack.path.name
++        for label, active, switch in actions["pets"]:
++            item = menu_switch.addAction(label + ("（当前）" if active else ""))
++            item.setEnabled(not active)
++            item.triggered.connect(lambda _=False, fn=switch: fn())
++        menu_switch.addSeparator()
+         for p in sorted(pets_dir.iterdir()) if pets_dir.is_dir() else []:
++            if p.name == SILK_PACK:
++                continue
+             if not (p / "manifest.json").is_file():
+                 continue
+             caption = PACK_LABELS.get(p.name, p.name)
+@@ -1508,7 +1564,7 @@
+         bubble.show_text(msg, 12)
+         print(f"[导入] 成功：{name}（{path}）", flush=True)
+
+-    def switch_to(name: str) -> None:
++    def switch_to(name: str | Path) -> None:
+         """切换宠物：拉起新实例（带 --pack）后自己退出"""
+         save.set("pet_x", window.x())  # 位置留给下一只（P0-1）
+         if getattr(sys, "frozen", False):
+@@ -1517,6 +1573,7 @@
+             exe = sys.executable
+             args = [str(SOURCE_ROOT / "main.py"), "--pack", str(PROJ_ROOT / "pets" / name)]
+         lock.unlock()
++        os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+         if QProcess.startDetached(exe, args):
+             QApplication.quit()
+         else:
+@@ -1898,7 +1955,7 @@
+             except (OSError, RuntimeError):
+                 pass  # 提醒中心仍保留入口。
+
+-    request = PROJ_ROOT / "data" / f".recall-{os.getpid()}"
++    request = COMMUNITY / "data" / f".recall-{os.getpid()}"
+
+     def check_recall():
+         if not request.exists():
+@@ -1947,6 +2004,8 @@
+
+     app.aboutToQuit.connect(stop_everything)
+
++    if os.environ.pop("YY_SHOW_CHAT_ONCE", "") == "1":
++        QTimer.singleShot(450, open_chat)
+     if args.test_chat:
+         QTimer.singleShot(5000, lambda: send_chat(args.test_chat))
+
+--- a/src/yuanyuan/edition.py
++++ b/src/yuanyuan/edition.py
+@@ -15,7 +15,7 @@
+
+ def identity(version):
+     revision = getattr(sys, "_yy_build", "源码运行")
+-    return f"{version} · RC2 杏仁柯基 3D · {revision}"
++    return f"{version} · 本机双宠 · {revision}"
+
+
+ def other_copy(pid):
+--- a/src/yuanyuan/engine/companion.py
++++ b/src/yuanyuan/engine/companion.py
+@@ -183,7 +183,7 @@
+         self.buttons = {}
+         self._feedback_until = 0.0
+         self.supplies = {}
+-        self.setFixedSize(388, 434 if "corner" in actions else 394)
++        self.setFixedSize(388, 472 if "corner" in actions else 432)
+         self.setStyleSheet("""
+             QPushButton {background:#f6eddf; color:#553b30; border:0; border-radius:11px;
+                          font-size:13px; font-weight:500; padding:0 3px;}
+@@ -215,6 +215,17 @@
+         layout = QVBoxLayout(self)
+         layout.setContentsMargins(16, 201, 16, 8)
+         layout.setSpacing(10)
++        pets = QHBoxLayout()
++        for label, active, switch in actions["pets"]:
++            button = QPushButton(label)
++            button.setFixedHeight(28)
++            button.setCheckable(True)
++            button.setChecked(active)
++            button.setEnabled(not active)
++            button.setCursor(Qt.CursorShape.PointingHandCursor)
++            button.clicked.connect(lambda _, fn=switch: fn())
++            pets.addWidget(button, 1)
++        layout.addLayout(pets)
+         self.pages = QStackedLayout()
+         layout.addLayout(self.pages, 1)
+
+--- a/src/yuanyuan/engine/wardrobe.py
++++ b/src/yuanyuan/engine/wardrobe.py
+@@ -72,7 +72,7 @@
+         title.setObjectName("title")
+         header.addWidget(title)
+         header.addStretch()
+-        header.addWidget(QLabel("缘缘   /   杏仁柯基"))
++        header.addWidget(QLabel("缘缘   /   衣橱"))
+         screen = self.screen().availableGeometry()
+         compact = screen.width() < 770
+         if compact:
+--- a/src/yuanyuan/engine/workshop.py
++++ b/src/yuanyuan/engine/workshop.py
+@@ -124,7 +124,7 @@
+         title = QLabel("穿搭工坊")
+         title.setObjectName("title")
+         header.addWidget(title)
+-        header.addWidget(note("  杏仁柯基"))
++        header.addWidget(note("  当前造型"))
+         header.addStretch()
+         header.addWidget(note("离线画廊  ·  分享码只含穿搭编号"))
+         body = QHBoxLayout()
+--- a/src/yuanyuan/ai/provider.py
++++ b/src/yuanyuan/ai/provider.py
+@@ -80,6 +80,43 @@
+             raise AIError(f"AI 服务地址指向内网/保留地址（{ip}），已拒绝")
+
+
++from .local_endpoint import WORK_URL, WORK_MODEL, WORK_ADDRESS
++
++
++class _OfficeConnection(http.client.HTTPSConnection):
++    """Connect to the configured address, retaining TLS SNI and hostname verification."""
++    def __init__(self, host, **kwargs):
++        if not WORK_URL or host != urlparse(WORK_URL).netloc:
++            raise AIError("工作服务域名不匹配")
++        super().__init__(host, **kwargs)
++        self._create_connection = self._connect_direct
++
++    def _connect_direct(self, pair, timeout, source_address):
++        if pair != (self.host, 443):
++            raise AIError("工作服务端口不匹配")
++        return socket.create_connection((WORK_ADDRESS, 443), timeout, source_address)
++
++
++class _OfficeHandler(urllib.request.HTTPSHandler):
++    def https_open(self, req):
++        return self.do_open(_OfficeConnection, req)
++
++
++def work_config():
++    import subprocess
++    if not WORK_URL:
++        return None
++    try:
++        item = subprocess.run(["/usr/bin/security","find-generic-password","-a","yuanyuan",
++            "-s","io.github.zlx0071.yuanyuan-pet.llmops","-w"],capture_output=True,timeout=8)
++        key = item.stdout.decode("ascii").strip()
++    except (OSError, UnicodeError, subprocess.TimeoutExpired):
++        raise AIError("无法读取缘缘的钥匙串项") from None
++    if item.returncode or not key:
++        return None
++    return dict(DEFAULT_CONFIG, base_url=WORK_URL, api_key=key, model=WORK_MODEL,
++                environment=True, keychain=True, timeout_s=30)
++
+ def load_ai_config(path: str | Path) -> dict | None:
+     """读取并合并配置；缺失/无 Key 时返回 None（AI 功能优雅降级）。"""
+     # Never pair a process credential with a saved (possibly untrusted) endpoint.
+@@ -106,6 +143,7 @@
+     if not isinstance(cfg, dict) or not cfg.get("api_key"):
+         return None
+     cfg.pop("environment", None)
++    cfg.pop("keychain", None)
+     return _checked_config(cfg)
+
+
+@@ -125,7 +163,11 @@
+                 raise ValueError
+         except (ValueError, TypeError, OverflowError):
+             raise AIError("AI 额度、回复长度和超时必须是正整数") from None
+-    _validate_url(merged["base_url"], merged)
++    if merged.get("keychain"):
++        if not WORK_URL or merged["base_url"] != WORK_URL:
++            raise AIError("工作服务地址不匹配")
++    else:
++        _validate_url(merged["base_url"], merged)
+     return merged
+
+
+@@ -137,7 +179,11 @@
+ class Provider:
+     def __init__(self, cfg: dict):
+         self.cfg = _checked_config(cfg)
+-        self._opener = urllib.request.build_opener(_NoRedirect)
++        if self.cfg.get("keychain"):
++            self._opener = urllib.request.build_opener(
++                urllib.request.ProxyHandler({}), _NoRedirect, _OfficeHandler)
++        else:
++            self._opener = urllib.request.build_opener(_NoRedirect)
+
+     @property
+     def model(self) -> str:
+@@ -145,9 +191,12 @@
+
+     def chat(self, messages: list[dict], *, allowed=None) -> tuple[str, int]:
+         """一次对话。返回 (回复文本, total_tokens)。失败抛 AIError（人话）。"""
+-        _validate_url(self.cfg["base_url"], self.cfg)  # 每次请求前复检
++        if not self.cfg.get("keychain"):
++            _validate_url(self.cfg["base_url"], self.cfg)
++        elif self.cfg["base_url"] != WORK_URL:
++            raise AIError("工作服务地址不匹配")
+         body = {
+-            "model": self.cfg["model"],
++            "model": self.model,
+             "messages": messages,
+             "max_tokens": int(self.cfg["max_tokens"]),
+             "temperature": 0.9,
+--- a/src/yuanyuan/settings_dialog.py
++++ b/src/yuanyuan/settings_dialog.py
+@@ -90,6 +90,9 @@
+                 field.setReadOnly(True)
+             hint.setText("正在使用启动环境中的 AI 服务。更改环境变量后重启即可切换。"
+                          "聊天和记忆会发送至该服务。“记一下”口令仅在本机处理。")
++            if ai.get("keychain"):
++                self.ed_key.setPlaceholderText("已从 macOS 钥匙串载入")
++                hint.setText("使用钥匙串中的工作服务。普通对话仅发送本次消息、宠物设定和状态。不会自动发送历史记录。")
+             if not ai.get("api_key"):
+                 self.btn_test.setEnabled(False)
+                 self.ed_key.setPlaceholderText("未启用")
+@@ -315,6 +318,8 @@
+                 from yuanyuan.ai.provider import Provider
+                 cfg = {"base_url": base, "api_key": key, "model": model, "environment": self._env_ai,
+                        "max_tokens": 256, "timeout_s": 30}
++                if self._original_ai.get("keychain"):
++                    cfg["keychain"] = True
+                 reply, tokens = Provider(cfg).chat([{"role": "user", "content": "回复：OK"}])
+                 result = True, f"模型 {model} 回复：{reply[:40]}\n（{tokens} tokens）"
+             except Exception as e:
+--- a/packaging/mac.spec
++++ b/packaging/mac.spec
+@@ -12,8 +12,8 @@
+ exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='YuanyuanPet',
+           console=False, target_arch='arm64')
+ coll = COLLECT(exe, a.binaries, a.datas, name='YuanyuanPet')
+-app = BUNDLE(coll, name='缘缘桌宠-社区预览.app', icon=str(base/'build/yuanyuan.icns'),
++app = BUNDLE(coll, name='缘缘桌宠.app', icon=str(base/'build/yuanyuan-white.icns'),
+              bundle_identifier='io.github.zlx0071.yuanyuan-pet.community',
+              info_plist={'LSUIElement': True, 'CFBundleShortVersionString':'2.0.2',
+-                         'CFBundleVersion':'20202', 'NSHighResolutionCapable': True,
++                         'CFBundleVersion':'20205', 'NSHighResolutionCapable': True,
+                          'CFBundleDevelopmentRegion':'zh_CN'})
