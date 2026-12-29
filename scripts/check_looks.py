@@ -3,14 +3,15 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from yuanyuan.profile import EDITION
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QImage, QPixmap
+from PyQt6.QtCore import Qt, QRect
+from PyQt6.QtGui import QScreen, QImage, QPixmap
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QScrollArea
 
@@ -110,7 +111,18 @@ def main(path):
 
     old = Outfit("cap", "tie", "pine", "denim", "lake")
     old.write(store)
-    room = open_room()
+    # Exercise the short desktop used by hosted Mac runners on larger displays too.
+    if app.primaryScreen().availableGeometry().width() >= 1024:
+        with patch.object(QScreen, "availableGeometry", return_value=QRect(0, 25, 1024, 684)):
+            room = open_room()
+        room.resize(736, room.height())
+        app.processEvents()
+        assert room.width() <= 1024 and room.height() <= 684
+        area = room.findChild(QScrollArea)
+        if area:
+            assert room.rect().contains(area.geometry()), (room.size(), area.geometry())
+    else:
+        room = open_room()
     assert room.draft == old and room.buttons["body", "denim"].isChecked()
     for key in ("moon", "heart"):
         click(room.buttons["body", key])

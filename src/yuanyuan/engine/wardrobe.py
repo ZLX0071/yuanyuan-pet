@@ -85,7 +85,8 @@ class Wardrobe(QDialog):
             """)
         sections = QVBoxLayout() if compact else QHBoxLayout()
         sections.setSpacing(14 if compact else 24)
-        content = QWidget()
+        # Measure with the dialog's font and button padding before sizing the viewport.
+        content = QWidget(self)
         content.setLayout(sections)
         sections.setContentsMargins(0, 0, 0, 0)
         preview, options = QVBoxLayout(), QVBoxLayout()
@@ -218,7 +219,9 @@ class Wardrobe(QDialog):
             scroll.setFrameShape(QScrollArea.Shape.NoFrame)
             scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget {background:#fffcf6;}")
             scroll.setWidget(content)
-            scroll.setMinimumWidth(min(screen.width()-48, content.minimumSizeHint().width()+20))
+            margins = layout.contentsMargins()
+            available = screen.width() - margins.left() - margins.right() - 12
+            scroll.setMinimumWidth(min(available, content.minimumSizeHint().width() + 20))
             scroll.setFixedHeight(max(145, screen.height()-196))
             layout.addWidget(scroll)
         else:
@@ -231,7 +234,10 @@ class Wardrobe(QDialog):
         self.cancel = button(footer, "取消", self.reject)
         self.apply = button(footer, "穿上这套", self.save)
         self.apply.setObjectName("apply")
-        self.setMinimumWidth(min(448, screen.width()-12) if compact else 736)
+        # adjustSize caps the initial width at two thirds of the screen. Keep
+        # the viewport inside the dialog even on a short, 1024-wide desktop.
+        baseline = min(448, screen.width()-12) if compact else 736
+        self.setMinimumWidth(max(baseline, layout.minimumSize().width()))
         self.frame = ("idle", 0)
         self.update_draft(current)
         self.adjustSize()
