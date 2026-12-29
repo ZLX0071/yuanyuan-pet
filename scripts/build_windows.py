@@ -128,6 +128,10 @@ def main():
         run(PY, f"scripts/check_{check}.py")
     for check in ("conversation", "fetch_game", "memory", "pace", "portrait", "rhythm", "panel", "checkin", "context", "looks", "workshop", "chat_actions", "shared_chat", "diary", "visits", "care", "dining", "corner", "fitting", "wardrobe", "gestures", "storage", "notes", "official_calendar", "platform"):
         run(PY, f"scripts/check_{check}.py", native=True)
+    freeze(ROOT / "dist/YuanyuanPet")
+
+
+def freeze(dest):
     (ROOT / "build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
         work = Path(tmp)
@@ -145,7 +149,6 @@ def main():
         app = work / "dist/YuanyuanPet"
         smoke(app, work / "本机 存档")
         check_crash(app / "YuanyuanPet.exe")
-        dest = ROOT / "dist/YuanyuanPet"
         if dest.exists():
             dest = dest.parent / work.name / dest.name
         dest.parent.mkdir(parents=True, exist_ok=True)
