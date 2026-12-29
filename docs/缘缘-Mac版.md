@@ -130,7 +130,7 @@ python tools/puppy/preview.py build/preview.mp4
 
 ## 存档与权限
 
-从菜单栏爪印打开「本地存档与备份」。详见[存档安全和恢复](存档安全.md)。
+从菜单栏爪印打开「数据与管理 → 本地存档与备份」。详见[存档安全和恢复](存档安全.md)。
 
 - 打包版保存在 `~/Library/Application Support/YuanyuanPet/`。其中 `data` 是配置和存档，`pets` 是可编辑的宠物包。更新不会覆盖已存在的同名包。源码版默认保存在仓库自身目录。
 - 此次未迁移旧 Windows 存档。需要保留进度时，先退出两端，备份新旧 data，再复制相应的 pet-缘缘.db。无需迁移 API 密钥。
