@@ -77,7 +77,7 @@ def single_turn_chat(pair, cfg):
     with patch.object(app, "PROJ_ROOT", pair.community), \
             patch.object(LocalProfiles, "ai_config", return_value=cfg), \
             patch.object(app.Provider, "chat", return_value=("你好呀", 3)) as outgoing, \
-            patch.object(app, "extract_note") as extract, \
+            patch("yuanyuan.ai.conversation.extract_note") as extract, \
             patch.object(QSystemTrayIcon, "showMessage"), \
             patch.object(QApplication, "exec", run):
         assert app.main(["--pack", str(pair.curly), "--smoke", "1.1"]) == 0

@@ -100,7 +100,8 @@ def exercise():
         workshop.apply.click()
         assert Outfit.read(save) == target
         tray = qt.findChild(QSystemTrayIcon)
-        next(a for a in tray.contextMenu().actions() if a.text() == "社区工坊…").trigger()
+        daily = next(a.menu() for a in tray.contextMenu().actions() if a.text() == "衣橱与生活")
+        next(a for a in daily.actions() if a.text() == "社区工坊…").trigger()
         assert any(isinstance(w, Workshop) and w.isVisible() for w in qt.topLevelWidgets())
         pet.actions["toggle_silent"]()
         assert not any(isinstance(w, Workshop) and w.isVisible() for w in qt.topLevelWidgets())

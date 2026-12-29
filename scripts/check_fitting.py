@@ -29,6 +29,7 @@ def exercise():
         pet = panel.window
         tray = qt.findChild(QSystemTrayIcon)
         menu = {a.text(): a for a in tray.contextMenu().actions()}
+        lifestyle = {a.text(): a for a in menu["衣橱与生活"].menu().actions()}
         submenu = menu["日常动作"].menu()
         toggle = next(a for a in submenu.actions() if a.text().startswith("细微动作"))
         assert toggle.isChecked() and pet.sm.subtle_motion
@@ -70,7 +71,7 @@ def exercise():
         assert Layout.read(pet.corner.save) == pet.corner.settings
         assert "water" in pet.corner.settings.positions
         assert pet.corner.isVisible()
-        menu["生活角…"].trigger()
+        lifestyle["生活角…"].trigger()
         assert corner_dialog().draft.mode == "pin"
         pet.actions["toggle_silent"]()
         assert not pet.isVisible() and not pet.corner.isVisible()
@@ -97,7 +98,7 @@ def exercise():
         after = pet.sm.pixmaps["idle"][0].toImage()
         assert after != before and panel.hero.toImage() != hero
         pet.actions["resize_pet"](.36)
-        menu["缘缘的衣橱…"].trigger()
+        lifestyle["缘缘的衣橱…"].trigger()
         assert visible().draft.head == "daisy"
         assert visible().draft.body == "knit" and visible().draft.fabric == "grape"
         assert {item.text() for item in menu["日常动作"].menu().actions()} >= {"挥爪招呼", "趴下眯眯", "歪头蹭蹭"}

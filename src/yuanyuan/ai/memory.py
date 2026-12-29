@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 HISTORY_THRESHOLD = 20   # 超过即触发摘要
 SEGMENT = 10             # 每次摘要的条数
 MAX_FACTS = 30
@@ -64,18 +66,28 @@ def summarize_segment(provider, segment: list[dict]) -> list[str] | None:
     return [str(f)[:60] for f in facts if isinstance(f, (str, int, float)) and str(f).strip()][:5]
 
 
-def maintain(save, provider) -> list[str]:
-    enabled, facts, history = snapshot(save)
+def maintain(save, provider, *, lock=None, allowed=lambda: True) -> list[str]:
+    """Network calls never hold the archive lock. Preserve concurrently appended rows."""
+    guard = lock if lock is not None else nullcontext()
+    with guard:
+        if not allowed():
+            return []
+        enabled, facts, history = snapshot(save)
     if not enabled or len(history) < HISTORY_THRESHOLD or provider is None:
         return []
-    new_facts = summarize_segment(provider, history[:SEGMENT])
-    if new_facts is None:
-        return []
-    changes = {"chat_history": history[SEGMENT:]}
-    if new_facts:
-        changes["memory_facts"] = (facts + new_facts)[-MAX_FACTS:]
-    save.set_many(changes)
-    return new_facts
+    segment = history[:SEGMENT]
+    new_facts = summarize_segment(provider, segment)
+    with guard:
+        if new_facts is None or not allowed():
+            return []
+        active, current_facts, current = snapshot(save)
+        if not active or current_facts != facts or current[:SEGMENT] != segment:
+            return []
+        changes = {"chat_history": current[SEGMENT:]}
+        if new_facts:
+            changes["memory_facts"] = (facts + new_facts)[-MAX_FACTS:]
+        save.set_many(changes)
+        return new_facts
 
 
 def inject_block(save) -> str:

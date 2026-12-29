@@ -95,10 +95,14 @@ class ChatWindow(QWidget):
     reactions_requested = pyqtSignal(bool)
     stop_requested = pyqtSignal()
     closed = pyqtSignal()
+    reply_event = pyqtSignal(object, str, str)
+    cancel_requested = pyqtSignal()
 
     def __init__(self, pet_name: str = "缘缘"):
         super().__init__()
         self.pet_name = pet_name
+        self.single_turn = False
+        self.pending = {}
         self.setWindowTitle(f"和{pet_name}聊天")
         self.resize(388, min(584, self.screen().availableGeometry().height() - 60))
         self.setObjectName("sheet")
@@ -116,6 +120,11 @@ class ChatWindow(QWidget):
         self.edit.setAccessibleName("消息")
         row = QHBoxLayout()
         row.addWidget(self.edit, 1)
+        self.cancel_btn = QPushButton("停止回复")
+        self.cancel_btn.setToolTip("停止当前和排队中的回复。已发出的消息无法撤回。")
+        self.cancel_btn.clicked.connect(self.cancel_requested.emit)
+        self.cancel_btn.hide()
+        row.addWidget(self.cancel_btn)
         row.addWidget(btn)
         root = QVBoxLayout(self)
         self._compact_spacing(False)
@@ -225,7 +234,48 @@ class ChatWindow(QWidget):
         self.reaction_status.setText(status or ("根据你的话在本机互动" if enabled else "不跟随聊天做动作"))
         self.stop_btn.setVisible(active)
 
-    def set_online(self, enabled: bool) -> None:
+    def begin_reply(self, turn):
+        placeholder = "等待上一条回复…" if self.pending else "正在回复…"
+        self.append("pet", placeholder)
+        cursor = self.view.textCursor()
+        end = QTextCursor(cursor)
+        cursor.movePosition(QTextCursor.MoveOperation.PreviousCharacter,
+                            QTextCursor.MoveMode.MoveAnchor, len(placeholder))
+        cursor.setKeepPositionOnInsert(True)
+        end.setKeepPositionOnInsert(True)
+        self.pending[turn] = (cursor, end, False)
+        self.edit.setPlaceholderText("可以继续输入")
+        self.cancel_btn.show()
+
+    def update_reply(self, turn, text, *, final=False):
+        if turn not in self.pending:
+            return
+        start, end, started = self.pending[turn]
+        bar = self.view.verticalScrollBar()
+        follow = bar.value() >= bar.maximum() - 4
+        origin = start.position()
+        cursor = QTextCursor(start if final or not started else end)
+        cursor.setKeepPositionOnInsert(False)
+        cursor.setPosition(end.position(), QTextCursor.MoveMode.KeepAnchor)
+        cursor.insertText(text.replace("\n", "\u2028"))
+        cursor.setKeepPositionOnInsert(True)
+        if final:
+            del self.pending[turn]
+            self.cancel_btn.setVisible(bool(self.pending))
+            if not self.pending:
+                self.edit.setPlaceholderText("回车发送 · Shift + 回车换行")
+        else:
+            start.setPosition(origin)
+            self.pending[turn] = (start, cursor, True)
+        if follow:
+            bar.setValue(bar.maximum())
+
+    def stop_replies(self, message="已停止回复"):
+        for turn in list(self.pending):
+            self.update_reply(turn, message, final=True)
+
+    def set_online(self, enabled: bool, single_turn=False) -> None:
+        self.single_turn = single_turn
         self._online = enabled
         self._refresh_recall()
         self.quick.setVisible(not enabled and not self.private_btn.isChecked())
@@ -314,13 +364,14 @@ class ChatWindow(QWidget):
         self.private_btn.setText("结束倾诉" if private else "本机倾诉")
         self.quick.setVisible(not self._online and not private)
         self.notice_line.setText("仅本机回应，关窗清空对话。约好回访才记感受词。" if private else
+                                 "工作服务只发送本轮对话，不保存到普通聊天记录。" if self.single_turn else
                                  "普通对话会发给 AI 并保存。聊私事可选「本机倾诉」。")
         self.notice_line.setVisible(private or (self._online and not self._sharing and not self.details_btn.isChecked()))
         self.mode.setVisible(not private)
         self.details_btn.setVisible(not private)
         available = bool(not private and self._enabled and self._hint and self._online and self._destination)
         sharing = available and self._sharing
-        self.mode.setText("临时对话" if sharing else "AI 对话" if self._online else "本地模式")
+        self.mode.setText("临时对话" if sharing else "单轮对话" if self.single_turn else "AI 对话" if self._online else "本地模式")
         self.yesterday_btn.setEnabled(self._enabled)
         self.preference_btn.setEnabled(self._enabled)
         status = "回忆分享中" if sharing else "回忆仅本机" if self._enabled else "记忆暂停"
@@ -375,7 +426,10 @@ class ChatWindow(QWidget):
         self.view.moveCursor(QTextCursor.MoveOperation.End)
 
     def load_history(self, history: list[dict]) -> None:
+        self.stop_replies()
         self.view.clear()
+        if self.single_turn:
+            return
         for m in history[-40:]:
             role = "user" if m.get("role") == "user" else "pet"
             self.append(role, str(m.get("content", "")))

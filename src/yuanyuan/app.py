@@ -11,7 +11,6 @@ import queue
 import sqlite3
 import random
 import sys
-import threading
 import time
 from pathlib import Path
 from yuanyuan.profile import EDITION
@@ -23,12 +22,12 @@ from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
 
 from yuanyuan.edition import ReleaseCheck, identity, other_copy, explain_switch
 from yuanyuan.ai import memory as pet_memory
+from yuanyuan.ai.conversation import Conversation
 from yuanyuan.ai.shared_chat import SharedChat, destination
 from yuanyuan.engine.chat_reactions import ChatReactions, scene_cue
 from yuanyuan.life.chat_cues import cue, offline_line, replay, yesterday_ball_topic
 from yuanyuan.life.recall import local_reply, shared_hint
-from yuanyuan.ai.notes import (NOTE_VIEW_RE, local_note_reply, add_note, due_notes,
-                               extract_note, pending_notes)
+from yuanyuan.ai.notes import (NOTE_VIEW_RE, local_note_reply, add_note, due_notes, pending_notes)
 from yuanyuan.ai.provider import AIError, Provider, load_ai_config
 from yuanyuan.autostart import get_autostart, set_autostart
 from yuanyuan.config import load_config, save_section
@@ -44,7 +43,7 @@ from yuanyuan.engine.outfit import RIG, POSES, Outfit, decorate
 from yuanyuan.engine.wardrobe import Wardrobe
 from yuanyuan.engine.workshop import Workshop
 from yuanyuan.life.checkin import CheckIn, LABELS
-from yuanyuan.life.listening import Listening, LISTEN_STYLE
+from yuanyuan.life.listening import Listening
 from yuanyuan.engine import rig
 from yuanyuan.engine.bowls import meal_frame
 from yuanyuan.engine.carry import carry_frame
@@ -259,46 +258,21 @@ def _run(argv, app, profile, dual):
     print(f"[养成] {evolution.summary()}（第 {evolution.day_count()} 天 / 连续 {evolution.streak} 天）"
           + (" · 作息还原已启用" if schedule.enabled else ""))
 
-    # AI 层（T4.1）：配置缺失时优雅降级；holder 支持设置界面热替换
+    # AI 未配置时保留本地口令和本机倾诉。
     try:
         local_cfg = dual.ai_config(args.pack, args.smoke) if dual else None
         cfg = local_cfg or load_ai_config(config_path)
     except AIError as e:
         print(f"[AI] {e}")
         cfg = None
-    ai_holder: dict = {"cfg": cfg, "provider": None}
-    def _bump_usage(tokens: int) -> None:
-        usage_key = f"ai_usage_{time.strftime('%Y%m')}"
-        used = int(save.get(usage_key, 0) or 0)
-        save.set(usage_key, used + tokens)
-        print(f"[AI] tokens +{tokens}（本月 {used + tokens:,}）", flush=True)
-
-    def _within_budget() -> bool:
-        cfg = ai_holder["cfg"]
-        if cfg is None:
-            return True  # 无 AI 配置时由调用方拦截，这里不影响
-        used = int(save.get(f"ai_usage_{time.strftime('%Y%m')}", 0) or 0)
-        return used < int(cfg["monthly_token_budget"])
-
-    class SessionProvider(Provider):
-        """所有自动请求与用户对话共用额度，连接测试除外。"""
-
-        def chat(self, messages, **kwargs):
-            if self is not ai_holder["provider"]:
-                raise AIError("AI 配置已更改，请重新发送")
-            if not _within_budget():
-                raise AIError("本月额度已用完，下个月再聊吧")
-            reply, tokens = super().chat(messages, **kwargs)
-            _bump_usage(tokens)
-            return reply, tokens
-
-    if ai_holder["cfg"]:
-        try:
-            ai_holder["provider"] = SessionProvider(ai_holder["cfg"])
-        except AIError as e:
-            print(f"[AI] {e}")
-    if ai_holder["provider"]:
-        print(f"[AI] 已接入 {ai_holder['provider'].model}（月度额度 {int(ai_holder['cfg']['monthly_token_budget']):,} tokens）")
+    chat_window = ChatWindow(pack.name)
+    chat = Conversation(save, pack, evolution, chat_window.reply_event.emit)
+    try:
+        chat.configure(cfg)
+    except AIError as exc:
+        print(f"[AI] {exc}")
+    if chat.provider:
+        print(f"[AI] 已接入 {chat.provider.model}")
     else:
         print("[AI] 未配置，可用本地口令")
 
@@ -365,11 +339,6 @@ def _run(argv, app, profile, dual):
     # AI 对话（T4.2/T4.3/T4.4/T4.6）：气泡 + 异步线程 + 长度护栏
     bubble = Bubble()
     chat_input = ChatInput()
-    chat_window = ChatWindow(pack.name)  # P1-2 独立聊天窗（send_chat 定义后再连接信号）
-    chat_q: queue.Queue = queue.Queue()
-    chat_epoch = 0
-
-    ai_lock = threading.Lock()
     shared = None
     listening = Listening()
     checkin = CheckIn(save) if supports_outfit else None
@@ -394,13 +363,21 @@ def _run(argv, app, profile, dual):
     private = False
     reactions = None
     preview = None
-    private_results = queue.Queue()
+
+    def cancel_chat(message="已停止回复"):
+        chat.cancel()
+        chat_window.stop_replies(message)
+        if reactions:
+            reactions.clear_pending()
+
+    chat_window.cancel_requested.connect(cancel_chat)
 
     def end_sharing():
         nonlocal shared
         if shared is not None:
             listening.clear()
             reactions.stop()
+            cancel_chat()
             shared.cancel()
             chat_window.edit.clear()
             shared = None
@@ -410,7 +387,7 @@ def _run(argv, app, profile, dual):
         journal = evolution.journal
         if not supports_outfit or journal is None:
             return
-        provider = ai_holder["provider"]
+        provider = chat.provider
         hint = shared_hint(journal)
         current = (provider, datetime.date.today(), journal.enabled, hint)
         if shared and (reset or current != preview or not shared.valid()):
@@ -419,8 +396,9 @@ def _run(argv, app, profile, dual):
         if reset:
             listening.clear()
         if reset and chat_window.isVisible() and not private:
+            cancel_chat()
             chat_window.load_history(pet_memory.history_rows(save))
-            chat_window.append("pet", "回忆已收起。普通 AI 对话会保存到聊天历史。")
+            chat_window.append("pet", "回忆已收起。" if chat_window.single_turn else "回忆已收起。普通 AI 对话会保存到聊天历史。")
         preview = current
         chat_window.set_destination(destination(provider))
         chat_window.set_recall(hint, journal.enabled, shared is not None)
@@ -442,16 +420,19 @@ def _run(argv, app, profile, dual):
             reactions.stop()
             listening.clear()
             checkin.leave()
+            cancel_chat()
             shared = SharedChat(provider, hint)
             show_checkin()
-            threading.Thread(target=shared_worker, args=(shared,), daemon=True).start()
             chat_window.view.clear()
             chat_window.append("pet", "这次只带上你刚才看到的提示。想聊点什么？")
             refresh_recall()
 
+    def sync_chat_mode():
+        chat_window.set_online(chat.provider is not None, bool(chat.provider and chat.provider.single_turn))
+
     def set_private(on):
-        nonlocal private, chat_epoch
-        chat_epoch += 1
+        nonlocal private
+        cancel_chat()
         end_sharing()
         listening.clear()
         reactions.stop()
@@ -460,7 +441,7 @@ def _run(argv, app, profile, dual):
         private = on
         refresh_recall()
         chat_window.details_btn.setChecked(False)
-        chat_window.set_online(ai_holder["provider"] is not None)
+        sync_chat_mode()
         chat_window.view.clear()
         if on:
             chat_window.append("pet", "我在。今天发生了什么？你可以慢慢说，也可以只让我陪一会儿。")
@@ -569,6 +550,13 @@ def _run(argv, app, profile, dual):
         chat_window.private_btn.toggled.connect(set_private)
 
     def chat_closed():
+        if silent["on"] and not shared and not private:
+            # An ordinary submitted message still belongs in history while hidden.
+            for pending in chat_window.pending:
+                pending.muted = True
+            chat_window.stop_replies()
+        else:
+            cancel_chat()
         if checkin:
             checkin.leave()
             continuity.leave()
@@ -581,56 +569,31 @@ def _run(argv, app, profile, dual):
     chat_window.share_requested.connect(set_sharing)
     chat_window.closed.connect(chat_closed)
 
-    def shared_worker(session):
-        # One consumer per authorization keeps rapid follow-ups in send order.
-        while (item := session.pending.get()) is not None and session.valid():
-            text, follow_up = item
-            success = False
-            with ai_lock:
-                try:
-                    reply = session.reply(text)
-                    success = True
-                except AIError as exc:
-                    reply = f"（{exc}。仍可在本地问我昨天玩了什么。）"
-                except (sqlite3.Error, OSError):
-                    reply = "（存档暂时不可用，请稍后重试。）"
-                if reply and session.valid():
-                    private_results.put((session, reply, follow_up, success))
+    def receive(turn, kind, text):
+        if not turn.valid() or turn.muted or turn.shared is not shared or private or silent["on"]:
+            return
+        if kind == "proactive" and blocked_speech():
+            return
+        if kind in ("done", "error", "delta"):
+            if turn in chat_window.pending:
+                chat_window.update_reply(turn, text, final=kind != "delta")
+                if shared and kind != "delta":
+                    reactions.resolve(turn.follow_up, kind == "done")
+                return
+            if kind == "delta" or shared:
+                return
+        if chat_window.isVisible():
+            chat_window.append("pet", text)
+        elif kind != "note":
+            last_reply["text"] = text
+            bubble.show_text(text, 15)
 
-    def build_system(*, include_memory=True) -> str:
-        persona = (pack.personality or {}).get("prompt", "你是一只可爱的桌宠小狗。")
-        return (f"{persona}\n当前状态：{evolution.stage}，饱食 {evolution.hunger:.0f}，"
-                f"心情 {evolution.mood:.0f}，亲密度 {evolution.intimacy:.0f}，"
-                f"你们已经陪伴 {evolution.day_count()} 天，连续陪伴 {evolution.streak} 天。"
-                "用一两句话回复，像狗狗一样说话，可以偶尔提到当前状态。"
-                + LISTEN_STYLE + (pet_memory.inject_block(save) if include_memory else ""))
-
-    def build_messages(user_text: str, provider: Provider) -> list[dict]:
-        if provider.single_turn:
-            return [{"role": "system", "content": build_system(include_memory=False)},
-                    {"role": "user", "content": user_text}]
-        history = pet_memory.history_rows(save)
-        return [{"role": "system", "content": build_system()}] + history[-6:] + \
-               [{"role": "user", "content": user_text}]
-
-    def _ai_chat(user_text: str, provider: Provider) -> str:
-        if provider is not ai_holder["provider"]:
-            return "（AI 配置已更改，请重新发送）"
-        if not _within_budget():
-            return "（这个月的脑力额度用完啦，下个月再聊…）"
-        reply, _ = provider.chat(build_messages(user_text, provider))
-        if provider.single_turn:
-            # Avoid leaking a work conversation into future personal history or summaries.
-            return reply
-        history = pet_memory.history_rows(save)
-        history += [{"role": "user", "content": user_text}, {"role": "assistant", "content": reply}]
-        save.set("chat_history", history[-40:])
-        if provider is ai_holder["provider"] and _within_budget():
-            pet_memory.maintain(save, provider)  # P1-1：溢出段摘要为长期记忆
-        return reply
+    chat_window.reply_event.connect(receive, Qt.ConnectionType.QueuedConnection)
 
     def send_chat(text: str, *, from_window=False) -> None:
         if from_window and not chat_window.isVisible():
+            return
+        if shared and not from_window:
             return
         if from_window and shared:
             refresh_recall()
@@ -676,7 +639,7 @@ def _run(argv, app, profile, dual):
                 chat_window.append("pet", line)
                 return
             disclosure = bool(checkin.offer)
-            if disclosure and (private or not ai_holder["provider"]):
+            if disclosure and (private or not chat.provider):
                 listening.clear()
                 reactions.stop()
                 chat_window.append("pet", f"明天的{LABELS[checkin.offer['kind']]}，我给你加油！今晚也给自己留一点休息的时间吧。")
@@ -704,7 +667,7 @@ def _run(argv, app, profile, dual):
             kind = cue(text, evolution.journal)
             line = ""
             if not msg and kind not in ("stop", "bring", "paw"):
-                response = listening.respond(text, evolution.journal if private or not ai_holder["provider"] else None)
+                response = listening.respond(text, evolution.journal if private or not chat.provider else None)
                 if private and response.action == "cuddle":
                     continuity.suggest(text)
                     show_checkin()
@@ -717,11 +680,11 @@ def _run(argv, app, profile, dual):
             if scene:
                 reactions.stop()
                 reactions.start(scene)
-                if private or not ai_holder["provider"]:
+                if private or not chat.provider:
                     msg = offline_line(scene, evolution.journal)
             elif kind == "stop":
                 reactions.stop()
-                if not disclosure or private or not ai_holder["provider"]:
+                if not disclosure or private or not chat.provider:
                     msg = line or offline_line(kind, evolution.journal)
             elif kind:
                 reactions.start(kind)
@@ -730,7 +693,7 @@ def _run(argv, app, profile, dual):
                 # choose an action. Model output is always display-only.
                 remembered = cue("昨天我们一起玩了什么？", evolution.journal)
                 follow_up = reactions.anticipate(remembered)
-            if (private or not ai_holder["provider"]) and msg is None:
+            if (private or not chat.provider) and msg is None:
                 if line:
                     msg = line
                 elif kind:
@@ -747,10 +710,7 @@ def _run(argv, app, profile, dual):
             return
         if private:
             return
-        if from_window and shared:
-            shared.pending.put((text, follow_up))
-            return
-        if ai_holder["provider"] is None:
+        if chat.provider is None:
             command = text.strip(" ！!。～~")
             choices = {"握手": ("shake", "给你爪爪！"), "玩球": ("play_ball", "我去追球啦！"),
                        "摸摸": ("pet", "再摸一下嘛。"), "散步": ("walk", "出发！"),
@@ -773,32 +733,13 @@ def _run(argv, app, profile, dual):
             else:
                 bubble.show_text(msg, 8)
             return
-        if not chat_window.isVisible():
+        turn = chat.send(text, disclosure, shared, follow_up)
+        if chat_window.isVisible():
+            chat_window.begin_reply(turn)
+        else:
             bubble.show_text("……", None)
-        threading.Thread(target=_chat_worker, args=(text, ai_holder["provider"], chat_epoch, disclosure), daemon=True).start()
 
     chat_window.send_requested.connect(lambda text: send_chat(text, from_window=True))
-
-    def _chat_worker(text: str, provider: Provider, epoch: int, disclosure: bool) -> None:
-        with ai_lock:
-            if epoch != chat_epoch:
-                return
-            try:
-                reply = _ai_chat(text, provider)
-                if not disclosure and not provider.single_turn and provider is ai_holder["provider"] and _within_budget():
-                    try:
-                        note = extract_note(provider, text)
-                    except AIError:
-                        note = None
-                    if note:
-                        add_note(save, note)
-                        due_s = f"，{note['due']} 提醒你" if note.get("due") else ""
-                        reply += f"\n（记下啦：{note['text']}{due_s}）"
-                chat_q.put((epoch, reply))
-            except AIError as e:
-                chat_q.put((epoch, f"（{e}）"))
-            except (sqlite3.Error, OSError):
-                chat_q.put((epoch, "本次对话未能完整保存，请检查存档。"))
 
     def blocked_speech():
         return (is_quiet() or (visits and visits.pace == "gesture") or private or shared
@@ -807,7 +748,7 @@ def _run(argv, app, profile, dual):
 
     def maybe_proactive(ev: str) -> None:
         """T4.5 主动搭话：特定感知事件低频触发，每日上限来自宠物包 personality.proactive"""
-        if blocked_speech() or ai_holder["provider"] is None or ai_holder["provider"].single_turn:
+        if blocked_speech() or chat.provider is None or chat.provider.single_turn:
             return
         max_n = int((pack.personality or {}).get("proactive", {}).get("max_per_day", 5))
         key = f"proactive_{time.strftime('%Y%m%d')}"
@@ -817,27 +758,7 @@ def _run(argv, app, profile, dual):
         save.set(key, count + 1)
         context = "主人刚回到电脑前" if ev == "user_return" else "主人已经连续工作一个小时了"
 
-        provider = ai_holder["provider"]
-
-        epoch = chat_epoch
-
-        def worker() -> None:
-            if not ai_lock.acquire(blocking=False):
-                return
-            try:
-                if provider is not ai_holder["provider"] or not _within_budget():
-                    return
-                msgs = [{"role": "system",
-                         "content": build_system(include_memory=False) + f"\n现在{context}。主动说一句话（15 字内），不要提问。"}]
-                if not blocked_speech():
-                    reply, _ = provider.chat(msgs)
-                    chat_q.put((epoch, reply, True))
-            except AIError:
-                pass
-            finally:
-                ai_lock.release()
-
-        threading.Thread(target=worker, daemon=True).start()
+        chat.proactive(context)
 
     last_pat = -100.
     def on_head_pat():
@@ -897,8 +818,6 @@ def _run(argv, app, profile, dual):
     actions: dict = {key: (lambda k=key: on_interact(k)) for _, key in INTERACTION_MENU}
 
     def toggle_silent() -> None:
-        nonlocal chat_epoch
-        chat_epoch += 1
         silent["on"] = not silent["on"]
         if silent["on"]:
             window.hide()
@@ -934,9 +853,9 @@ def _run(argv, app, profile, dual):
         if reactions:
             reactions.show()
         refresh_recall()
-        chat_window.set_online(ai_holder["provider"] is not None)
+        sync_chat_mode()
         chat_window.load_history(pet_memory.history_rows(save))
-        if not ai_holder["provider"]:
+        if not chat.provider:
             chat_window.append("pet", "我会握手、散步，也能帮你记事。试试“记一下 10分钟后 喝水”，到点我会提醒你。")
         show_checkin()
         chat_window.showNormal()
@@ -1079,12 +998,11 @@ def _run(argv, app, profile, dual):
         show_checkin()
 
     def open_memory():
-        nonlocal chat_epoch
         if silent["on"]:
             recall()
-        dialog = MemoryDialog(save, ai_lock)
+        dialog = MemoryDialog(save, chat.lock)
         if dialog.exec():
-            chat_epoch += 1
+            cancel_chat()
             if dialog.erase.isChecked():
                 if not shared and not private:
                     chat_window.view.clear()
@@ -1301,7 +1219,7 @@ def _run(argv, app, profile, dual):
         if focus.on:
             action = "继续专注" if focus.paused else "暂停专注"
             tray_refs["pause"].setText(f"{action} · 剩余 {focus.clock(focus.now())}")
-        if panel.isVisible():
+        if panel.isVisible() or panel.countdown.isHidden() == focus.on:
             panel.refresh()
 
     tray_refs["menu"].aboutToShow.connect(sync_focus_label)
@@ -1314,21 +1232,16 @@ def _run(argv, app, profile, dual):
         if cfg.get("environment"):
             return
         save_section(profile / "data" / "config.json", "ai", cfg)  # 按节合并，不清掉 ui/dnd
-        ai_holder["cfg"] = cfg
-        if not cfg.get("api_key"):
-            ai_holder["provider"] = None
-            return
+        chat_window.stop_replies("服务设置已更改，回复已停止")
         try:
-            ai_holder["provider"] = SessionProvider(cfg)
-            print(f"[AI] 配置已更新：{cfg['model']}", flush=True)
-        except AIError as e:
-            ai_holder["provider"] = None
-            print(f"⚠ AI 配置无效：{e}", flush=True)
+            chat.configure(cfg)
+        except AIError as exc:
+            print(f"⚠ AI 配置无效：{exc}", flush=True)
 
     def settings_ai_cfg():
         if EDITION.env("AI_API_KEY") in os.environ:
-            return ai_holder["cfg"] or {"environment": True}
-        return ai_holder["cfg"] or load_config(config_path).get("ai")
+            return chat.cfg or {"environment": True}
+        return chat.cfg or load_config(config_path).get("ai")
 
     def apply_scale(scale: float) -> None:
         save.set(size_key, scale)
@@ -1346,7 +1259,7 @@ def _run(argv, app, profile, dual):
     def persist_settings() -> None:
         listening.clear()
         refresh_recall(reset=shared is not None)
-        chat_window.set_online(ai_holder["provider"] is not None)
+        sync_chat_mode()
         persist_reminders(focus_duration=focus.duration)
         sync_focus_label()
 
@@ -1546,8 +1459,8 @@ def _run(argv, app, profile, dual):
             tip += f"\n专注至 {time.strftime('%H:%M', time.localtime(focus.end))}"
         if silent.get("on"):
             tip += "\n静默中"
-        if ai_holder["provider"]:
-            tip += f"\nAI：{ai_holder['provider'].model}"
+        if chat.provider:
+            tip += f"\nAI：{chat.provider.model}"
         tray.setToolTip(tip + " · " + PREVIEW)
 
     refresh_tooltip()
@@ -1630,28 +1543,6 @@ def _run(argv, app, profile, dual):
             if getattr(sense_tick, "last_journal", None) != state:
                 sense_tick.last_journal = state
                 refresh_recall()
-        try:
-            while True:
-                session, answer, follow_up, success = private_results.get_nowait()
-                if session is shared and session.valid() and chat_window.isVisible():
-                    chat_window.append("pet", answer)
-                    reactions.resolve(follow_up, success)
-        except queue.Empty:
-            pass
-        try:
-            while True:
-                epoch, reply, *proactive = chat_q.get_nowait()
-                if proactive and blocked_speech():
-                    continue
-                if epoch != chat_epoch or shared:
-                    continue
-                last_reply["text"] = reply
-                if chat_window.isVisible():
-                    chat_window.append("pet", reply)
-                elif not silent["on"]:
-                    bubble.show_text(reply, 15)
-        except queue.Empty:
-            pass
         hwnd, changed = poller.poll()
         fullscreen["on"] = poller.is_fullscreen(hwnd)
         if changed:
@@ -1805,6 +1696,7 @@ def _run(argv, app, profile, dual):
 
     def stop_everything() -> None:
         end_sharing()
+        chat.shutdown()
         life_timer.stop()
         calendar_timer.stop()
         sense_timer.stop()

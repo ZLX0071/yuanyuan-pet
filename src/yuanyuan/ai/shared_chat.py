@@ -1,6 +1,5 @@
 """A short-lived, separate conversation. Never persisted or used by background features."""
 from datetime import date
-from queue import SimpleQueue
 from threading import Event
 from urllib.parse import urlsplit
 
@@ -25,7 +24,6 @@ class SharedChat:
         self.hint = hint
         self.day = date.today()
         self.cancelled = Event()
-        self.pending = SimpleQueue()
         self.turns = []
 
     def valid(self):
@@ -33,10 +31,9 @@ class SharedChat:
 
     def cancel(self):
         self.cancelled.set()
-        self.pending.put(None)
         self.turns = []
 
-    def reply(self, text):
+    def reply(self, text, client, on_delta):
         # The caller serializes workers. Revocation never waits for a network operation.
         if not self.valid():
             return None
@@ -50,8 +47,8 @@ class SharedChat:
         )
         user = {"role": "user", "content": text}
         messages = [{"role": "system", "content": prompt}, *self.turns, user]
-        reply, _ = self.provider.chat(messages, allowed=self.valid)
-        if self.valid():
+        reply, _ = client.chat(messages, on_delta=on_delta)
+        if self.valid() and client.turn.valid():
             self.turns = [*self.turns[-2:], user, {"role": "assistant", "content": reply}]
             return reply
         return None

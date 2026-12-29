@@ -185,7 +185,8 @@ def exercise():
             assert Journal(save).replies[day(0)] == 1
         print("通过：养成后主动递爪、回应、亲密度与日记同步")
         tray = qt.findChild(QSystemTrayIcon)
-        next(a for a in tray.contextMenu().actions() if a.text() == "陪伴日记…").trigger()
+        daily = next(a.menu() for a in tray.contextMenu().actions() if a.text() == "衣橱与生活")
+        next(a for a in daily.actions() if a.text() == "陪伴日记…").trigger()
         assert dlg.isVisible()
         before = life.as_dict()
         with patch.object(save, "set_many", side_effect=OSError("readonly")):

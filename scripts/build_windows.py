@@ -126,7 +126,7 @@ def main():
     run(PY, "scripts/release_readiness.py", "--strict")
     for check in OFFLINE:
         run(PY, f"scripts/check_{check}.py")
-    for check in ("fetch_game", "memory", "pace", "portrait", "rhythm", "panel", "checkin", "context", "looks", "workshop", "chat_actions", "shared_chat", "diary", "visits", "care", "dining", "corner", "fitting", "wardrobe", "gestures", "storage", "notes", "official_calendar", "platform"):
+    for check in ("conversation", "fetch_game", "memory", "pace", "portrait", "rhythm", "panel", "checkin", "context", "looks", "workshop", "chat_actions", "shared_chat", "diary", "visits", "care", "dining", "corner", "fitting", "wardrobe", "gestures", "storage", "notes", "official_calendar", "platform"):
         run(PY, f"scripts/check_{check}.py", native=True)
     (ROOT / "build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:

@@ -29,6 +29,44 @@ def check():
     life = panel.life
     tray = QApplication.instance().findChild(QSystemTrayIcon)
     menu = tray.contextMenu()
+    menu.aboutToShow.emit()
+
+    def visible_items():
+        return [a for a in menu.actions() if not a.isSeparator() and a.isVisible()]
+
+    primary = {a.text(): a for a in visible_items()}
+    assert len(visible_items()) <= 15 and visible_items()[0].text() == "打开陪伴面板"
+    assert {"跟缘缘说话", "设置", "切换宠物", "日常动作", "退出"} <= primary.keys()
+    assert any(title.startswith("提醒中心") for title in primary)
+    assert any(title.startswith("开始专注") for title in primary)
+    expected = {
+        "互动与玩耍": {"喂食", "摸摸头", "玩球", "手动抛球…", "握手", "洗澡"},
+        "衣橱与生活": {"缘缘的衣橱…", "生活角…", "社区工坊…", "陪伴日记…", "相处方式…"},
+        "数据与管理": {"本地存档与备份…", "普通 AI 对话记忆…", "导入宠物包…", "把这只宠物打包分享…", "检查正式版更新"},
+        "提醒与记事": {"喝水提醒", "久坐提醒", "我的记事…"},
+    }
+    for title, labels in expected.items():
+        group = primary[title].menu()
+        assert labels <= {a.text() for a in group.actions() if a.isEnabled() and a.isVisible()}
+    assert any(yy.PREVIEW in a.text() for a in primary["数据与管理"].menu().actions())
+    if QApplication.platformName() == "offscreen":
+        # Cocoa and Windows use their own tray popup. Exercise Qt keyboard navigation here.
+        menu.popup(QApplication.primaryScreen().availableGeometry().topLeft())
+        for title in expected:
+            menu.setActiveAction(primary[title])
+            QTest.keyClick(menu, Qt.Key.Key_Right)
+            group = primary[title].menu()
+            assert group.isVisible()
+            QTest.keyClick(group, Qt.Key.Key_Escape)
+            assert not group.isVisible() and menu.isVisible()
+        QTest.keyClick(menu, Qt.Key.Key_Escape)
+        assert not menu.isVisible()
+    quiet = primary["安静陪我 30 分钟"]
+    for label in ("恢复日常陪伴", "安静陪我 30 分钟"):
+        quiet.trigger()
+        menu.aboutToShow.emit()
+        assert quiet.text() == label
+    print("✓ 托盘常用入口、分组、版本和安静状态切换")
     next(a for a in menu.actions() if "跟缘缘说话" in a.text()).trigger()
     chat = find(yy.ChatWindow)
     assert chat.quick.isVisible()
@@ -130,7 +168,7 @@ def check():
     old = life.intimacy
     click("bath")
     assert old == life.intimacy
-    reminder_menu = next(a.menu() for a in menu.actions() if a.text() == "提醒")
+    reminder_menu = next(a.menu() for a in menu.actions() if a.text() == "提醒与记事")
     reminder_menu.aboutToShow.emit()
     water = next(a.menu() for a in reminder_menu.actions() if a.menu() and "喝水" in a.text())
     water.actions()[1].trigger()
@@ -147,6 +185,8 @@ def check():
     assert life.save.get("reminders")["water"]["enabled"]
     QTest.qWait(1200)
     assert pet.storage_badge.isVisible()
+    alert = next(a for a in visible_items() if a.text().startswith("存档需要检查"))
+    assert alert.isEnabled()
     life.save._conn.execute("PRAGMA query_only=OFF")
     def check_storage(dialog):
         dialog.retry.click()
@@ -154,7 +194,7 @@ def check():
         return 0
     with patch.object(yy.StorageDialog, "exec", check_storage):
         pet.storage_badge.click()
-    assert not life.save.problem and not pet.storage_badge.isVisible()
+    assert not life.save.problem and not pet.storage_badge.isVisible() and not alert.isVisible()
     click("toggle_focus")
     assert panel.focus.on and panel.isVisible(), (panel.focus.on, panel.isVisible())
     yy.add_note(life.save, dict(id="due", due="2025-01-01 00:00", text="离线测试", reminded=False))
@@ -215,8 +255,17 @@ def check():
     count_key = yy.time.strftime("pomodoro_%Y%m%d")
     QTest.qWait(1050)
     assert life.save.get(count_key) == 1 and "已完成 1" in panel.status()
-    assert not pause.isVisible() and panel.countdown.isHidden()
-    print("✓ 托盘处理提醒、专注延后、面板暂停、托盘恢复、记事延后与完成、到点结算")
+    assert not pause.isVisible() and panel.countdown.isHidden(), (
+        pause.isVisible(), panel.isVisible(), panel.countdown.isHidden())
+    # Cocoa can auto-hide the panel on deactivation before the timer completes.
+    click("toggle_focus")
+    assert panel.focus.on and not panel.countdown.isHidden()
+    panel.hide()
+    QTest.qWait(1050)
+    assert life.save.get(count_key) == 2 and not panel.isVisible()
+    assert not pause.isVisible() and panel.countdown.isHidden(), (
+        pause.isVisible(), panel.isVisible(), panel.countdown.isHidden())
+    print("✓ 托盘处理提醒、专注延后、面板暂停、托盘恢复、记事延后与完成、面板收起后到点同步")
     assert not panel.focus.on
     click("toggle_silent")
     assert not pet.isVisible() and not find(yy.Bubble).isVisible()
