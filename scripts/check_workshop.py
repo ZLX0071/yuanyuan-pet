@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from yuanyuan.profile import EDITION
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import Qt
@@ -136,7 +137,7 @@ def main(folder):
     assert w.draft == looks[-1] and not calls and save.get(KEY) is None
     click(w.postcard)
     imported = QApplication.activeModalWidget()
-    assert imported.image == postcard.render_card(w.base, looks[-1], "奶油卷毛", code)
+    assert imported.image == postcard.render_card(w.base, looks[-1], EDITION.label, code)
     click(imported.cancel)
     assert not calls and save.get(KEY) is None and w.draft == looks[-1]
     with patch.object(save, "set", side_effect=PermissionError):
@@ -189,5 +190,5 @@ def main(folder):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=ROOT) as folder:
-        os.environ["YUANYUAN_PROFILE"] = folder
+        os.environ[EDITION.env("PROFILE")] = folder
         main(folder)

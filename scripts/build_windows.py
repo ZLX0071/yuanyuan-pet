@@ -8,13 +8,13 @@ import subprocess
 import sys
 import tempfile
 
-from desktop_checks import OFFLINE
+from desktop_checks import EDITION, OFFLINE
 from build_stamp import make_hook
 from check_crash import check_crash
 
 ROOT = Path(__file__).resolve().parents[1]
 PY = sys.executable
-PACKS = "bunny-blob demo-blob orange-blob yuanyuan yuanyuan-newyear yuanyuan-princess yuanyuan-silk".split()
+PACKS = EDITION.packs
 
 
 def run(*args, native=False, local=None):
@@ -23,7 +23,7 @@ def run(*args, native=False, local=None):
     with tempfile.TemporaryDirectory() as profile:
         env.update(PYTHONUTF8="1", QT_QPA_PLATFORM="windows" if native else "offscreen")
         if local is None:
-            env["YUANYUAN_PROFILE"] = profile
+            env[EDITION.env("PROFILE")] = profile
         else:
             env["LOCALAPPDATA"] = str(local)
         print(">", *args, flush=True)
@@ -56,7 +56,7 @@ def icon(path):
 def smoke(app, local):
     from PyQt6.QtCore import QLockFile
 
-    profile = local / "YuanyuanPet"
+    profile = local / EDITION.directory
     data = profile / "data"
     marker = profile / "pets/yuanyuan-silk/自定义.txt"
     for attempt in (1, 2):
@@ -121,6 +121,9 @@ def main():
             dest.parent.mkdir(exist_ok=True)
             shutil.move(app, dest)
         return
+    if EDITION.kind != "community":
+        raise SystemExit("仅允许打包社区快照")
+    run(PY, "scripts/release_readiness.py", "--strict")
     for check in OFFLINE:
         run(PY, f"scripts/check_{check}.py")
     for check in ("fetch_game", "memory", "pace", "portrait", "rhythm", "panel", "checkin", "context", "looks", "workshop", "chat_actions", "shared_chat", "diary", "visits", "care", "dining", "corner", "fitting", "wardrobe", "gestures", "storage", "notes", "official_calendar", "platform"):

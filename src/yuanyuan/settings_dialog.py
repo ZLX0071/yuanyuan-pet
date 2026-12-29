@@ -90,6 +90,9 @@ class SettingsDialog(QDialog):
                 field.setReadOnly(True)
             hint.setText("正在使用启动环境中的 AI 服务。更改环境变量后重启即可切换。"
                          "聊天和记忆会发送至该服务。“记一下”口令仅在本机处理。")
+            if ai.get("keychain"):
+                self.ed_key.setPlaceholderText("已从 macOS 钥匙串载入")
+                hint.setText("使用钥匙串中的工作服务。普通对话仅发送本次消息、宠物设定和状态。不会自动发送历史记录。")
             if not ai.get("api_key"):
                 self.btn_test.setEnabled(False)
                 self.ed_key.setPlaceholderText("未启用")
@@ -315,6 +318,8 @@ class SettingsDialog(QDialog):
                 from yuanyuan.ai.provider import Provider
                 cfg = {"base_url": base, "api_key": key, "model": model, "environment": self._env_ai,
                        "max_tokens": 256, "timeout_s": 30}
+                if self._env_ai and self._original_ai.get("keychain"):
+                    cfg["keychain"] = True
                 reply, tokens = Provider(cfg).chat([{"role": "user", "content": "回复：OK"}])
                 result = True, f"模型 {model} 回复：{reply[:40]}\n（{tokens} tokens）"
             except Exception as e:

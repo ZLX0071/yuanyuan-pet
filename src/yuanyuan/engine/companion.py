@@ -183,7 +183,8 @@ class CompanionPanel(AnchoredTool):
         self.buttons = {}
         self._feedback_until = 0.0
         self.supplies = {}
-        self.setFixedSize(388, 434 if "corner" in actions else 394)
+        height = 434 if "corner" in actions else 394
+        self.setFixedSize(388, height + (38 if actions.get("pets") else 0))
         self.setStyleSheet("""
             QPushButton {background:#f6eddf; color:#553b30; border:0; border-radius:11px;
                          font-size:13px; font-weight:500; padding:0 3px;}
@@ -215,6 +216,18 @@ class CompanionPanel(AnchoredTool):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 201, 16, 8)
         layout.setSpacing(10)
+        if actions.get("pets"):
+            pets = QHBoxLayout()
+            for label, active, switch in actions["pets"]:
+                button = QPushButton(label)
+                button.setFixedHeight(28)
+                button.setCheckable(True)
+                button.setChecked(active)
+                button.setEnabled(not active)
+                button.setCursor(Qt.CursorShape.PointingHandCursor)
+                button.clicked.connect(lambda _, fn=switch: fn())
+                pets.addWidget(button, 1)
+            layout.addLayout(pets)
         self.pages = QStackedLayout()
         layout.addLayout(self.pages, 1)
 

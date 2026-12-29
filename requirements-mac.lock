@@ -1,0 +1,11 @@
+# Apple Silicon, CPython 3.11. Runtime and PyInstaller build environment.
+PyQt6==6.12.2
+PyQt6-Qt6==6.12.1
+PyQt6-sip==13.13.2
+psutil==7.2.2
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+altgraph==0.17.5
+macholib==1.16.4
+packaging==26.4
+setuptools==79.0.1

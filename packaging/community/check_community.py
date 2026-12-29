@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from yuanyuan.ai.provider import load_ai_config
 from yuanyuan.autostart import RUN_NAME
+from yuanyuan.profile import EDITION
 from yuanyuan.runtime_paths import community_pack, install_pets, profile_root
 from yuanyuan.content.pack_loader import load_pack
 from yuanyuan.content.pack_export import export_pack_zip
@@ -24,6 +25,9 @@ def inventory(folder):
 
 
 def run(tmp):
+    assert EDITION.kind == "community" and EDITION.version == "2.0.2"
+    assert not any((ROOT / "src/yuanyuan" / name).exists() for name in
+                   ("ai/local_endpoint.py", "ai/work_service.py", "local_profiles.py"))
     with patch.object(Path, "home", return_value=tmp), patch.dict(os.environ, {
         "YUANYUAN_AI_API_KEY": "dummy", "YUANYUAN_PROFILE": str(tmp / "personal"),
         "LOCALAPPDATA": str(tmp / "win")

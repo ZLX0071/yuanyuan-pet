@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from yuanyuan.profile import EDITION
 from yuanyuan.content.pack_loader import load_pack
 from yuanyuan.life.save import Save
 from yuanyuan.life.stats import Evolution, STOCK_KEY
@@ -85,7 +86,7 @@ def check(path):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, YUANYUAN_PROFILE=tmp), \
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, **{EDITION.env("PROFILE"): tmp}), \
             patch("time.time", return_value=1800000000):
         check(Path(tmp) / "pet.db")
     print("✓ 空碗、添满、按需取用、手动喂食独立、重启、损坏项及事务失败回滚")

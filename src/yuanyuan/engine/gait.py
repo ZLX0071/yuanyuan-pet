@@ -3,6 +3,7 @@ from bisect import bisect_right
 import math
 from typing import NamedTuple
 
+from . import rig
 from .inbetweens import half_step
 from .portrait import glance_pose
 from .retrieve import retrieve
@@ -20,26 +21,13 @@ class Segment(NamedTuple):
         return self.start + (self.end-self.start)*min(1., max(0., elapsed/self.duration))
 
 
-# Silk's painted cycles differ from the procedural rig. Start at frame 2
-# (grounded forepaw), keep atlas order, shorten the similar walk poses 10/11/0.
-# Each knot is (distance into the stride, local x correction) in 484px art.
-# Interpolate the correction so a planted paw drifts less without jerking
-# the whole silhouette sideways when a sprite changes.
-_CONTACTS = {
-    "walk": ((0, 9), (10, .5), (21, -10), (37, -9), (57, -7), (80, -2),
-             (105, 5), (124, 9), (136, 10), (143, 7), (150, 6), (157, 7)),
-    "run": ((0, -6), (39, 7), (59, 5), (81, 2), (98, 1), (116, -1),
-            (137, -2), (158, -3), (177, -4), (195, -5), (214, -6), (235, -7)),
-}
-
-
 class Gait:
-    # One complete planted stride in model units, projected by the rig's yaw.
-    STRIDE = {"walk": 172 * math.cos(.253), "run": 266 * math.cos(.253)}
     WIDTH = 484
 
     def __init__(self, machine):
         self.sm = machine
+        self.STRIDE = rig.active.STRIDE
+        self.contacts = rig.active.CONTACTS
         self.enabled = {"walk", "run", "rise", "settle", "pivot"} <= machine.pixmaps.keys()
         self.silk = self.enabled and machine.pack.path.name == "yuanyuan-silk"
         self.offset_x = 0.
@@ -136,7 +124,7 @@ class Gait:
         self._half_index = None
         if not self.silk or count != 12:
             return round(self.phase * count) % count
-        knots = _CONTACTS[self.clip]
+        knots = self.contacts[self.clip]
         stride = self.STRIDE[self.clip]
         x = self.contact_phase * stride
         i = bisect_right(knots, (x, math.inf)) - 1
@@ -185,7 +173,7 @@ class Gait:
             run = self.sm.pixmaps.get(prefix+"run", ())
             if len(run) == 12:
                 clip, pm = "run", run[2]
-                offset = _CONTACTS[clip][0][1]
+                offset = self.contacts[clip][0][1]
         return pm, clip, offset, (rise[-1], elapsed/.14)
 
     def sample(self, now, direction, carrying=False):

@@ -1,5 +1,7 @@
 """一键隔离回归、Mac 构建、验签和启动验收。保留每轮日志，失败不覆盖交付。"""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from threading import Lock
 import os
 from pathlib import Path
 import subprocess
@@ -9,7 +11,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = sys.executable
-from desktop_checks import OFFLINE
+from desktop_checks import EDITION, OFFLINE
 NATIVE = ("fetch_game", "memory", "pace", "portrait", "rhythm", "panel", "checkin", "context", "looks", "workshop", "chat_actions", "shared_chat", "diary", "visits", "care", "dining", "corner", "fitting", "wardrobe", "gestures", "storage", "notes", "official_calendar", "inbox", "recovery", "companion")
 
 
@@ -25,9 +27,11 @@ def main():
     report.write_text("# Mac 隔离验收\n\n", encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("YUANYUAN_", "PYTHONPATH", "PYTHONOPTIMIZE"))}
 
+    report_lock = Lock()
+
     def log(message):
         print(message, flush=True)
-        with report.open("a", encoding="utf-8") as output:
+        with report_lock, report.open("a", encoding="utf-8") as output:
             print(message, file=output)
             print(file=output)
 
@@ -35,7 +39,7 @@ def main():
         path = run / (name + ".log")
         start = time.monotonic()
         with tempfile.TemporaryDirectory() as folder, path.open("wb") as output:
-            isolated = dict(env, QT_QPA_PLATFORM=qt, YUANYUAN_PROFILE=folder)
+            isolated = dict(env, QT_QPA_PLATFORM=qt, **{EDITION.env("PROFILE"): folder})
             try:
                 subprocess.run(args, env=isolated, stdout=output, stderr=subprocess.STDOUT,
                                check=True, timeout=timeout)
@@ -48,14 +52,25 @@ def main():
         log(f"- 通过 {name} · {time.monotonic() - start:.1f} 秒")
         return True
 
-    passed = step("差异检查", "git", "diff", "--check", "HEAD")
-    for mode, tests in (("offscreen", OFFLINE), ("cocoa", NATIVE)):
-        for test in tests:
-            if not step(mode + "-" + test, PYTHON, f"scripts/check_{test}.py", qt=mode):
-                passed = False
+    if EDITION.dual:
+        raise SystemExit("本机双宠仅供私用，请使用双宠专用验收流程")
+    if EDITION.community:
+        passed = step("发行输入", PYTHON, "scripts/release_readiness.py", "--strict")
+    else:
+        passed = step("差异检查", "git", "diff", "--check", "HEAD")
+    def offline(test):
+        return step("offscreen-" + test, PYTHON, f"scripts/check_{test}.py")
+
+    # Each child has a separate profile and log. Native windows share focus.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(offline, OFFLINE))
+    passed = all(results) and passed
+    for test in NATIVE:
+        if not step("cocoa-" + test, PYTHON, f"scripts/check_{test}.py", qt="cocoa"):
+            passed = False
     if not passed:
         raise SystemExit("回归未通过，停止构建。修复后重新执行完整验收。")
-    app = run / "dist" / "缘缘桌宠.app"
+    app = run / "dist" / EDITION.bundle
     copy = run / "release" / app.name
     commands = [
         ("图标", PYTHON, "scripts/mac_icon.py"),
@@ -71,7 +86,7 @@ def main():
     for command in commands:
         if not step(*command):
             raise SystemExit("构建或成品验收失败。请检查日志。")
-    log("全部通过。成品位于 release/缘缘桌宠.app。仅本地签名，未公证或发布。")
+    log(f"全部通过。成品位于 release/{EDITION.bundle}。仅本地签名，未公证或发布。")
 
 
 if __name__ == "__main__":

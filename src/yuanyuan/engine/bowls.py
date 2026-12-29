@@ -1,6 +1,8 @@
 """Ceramic bowls shared by the desktop, wardrobe and silk meal sprites."""
 from math import sin, tau
 
+from . import rig
+
 from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 
@@ -103,12 +105,11 @@ def draw_bowl(p: QPainter, kind: str, phase: float = 0.0, full: bool = True):
         p.restore()
 
 
-def meal_frame(pm: QPixmap, kind: str, phase: float = 0.0, full: bool = True) -> QPixmap:
+def meal_frame(pm: QPixmap, kind: str, index: int, full: bool = True) -> QPixmap:
     """Replace the baked-in bowl on either silk eat pose after dressing."""
     if (pm.width(), pm.height()) != (484, 380) or kind not in ("food", "water"):
         return pm
-    # The tongue occupies this pixel only in the raised pose.
-    raised = pm.toImage().pixelColor(255, 302).red() > 180
+    raised = index in rig.active.RAISED_MEALS
     result = pm.copy()
     p = QPainter(result)
     try:
@@ -128,7 +129,7 @@ def meal_frame(pm: QPixmap, kind: str, phase: float = 0.0, full: bool = True) ->
         p.setClipPath(mask)
         p.translate(249.5, 375)
         p.scale(3.1, 3.1)
-        draw_bowl(p, kind, phase, full)
+        draw_bowl(p, kind, index * 1.6, full)
     finally:
         p.end()
     return result

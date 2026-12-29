@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
 
+from . import rig
 from .clothes import BODY, RUN_OFFSETS, garment
 
 RIG = "yuanyuan-silk"
@@ -94,6 +95,12 @@ def decorate(pm, state, index, outfit):
     if index >= len(poses) or pm.isNull():
         return pm
     x, y, u, v, angle, side = poses[index]
+    low = rig.active is rig.almond_rig and (state == "sleep" or (state, index) in (("dozy", 1), ("settle", 4)))
+    if rig.active is rig.almond_rig and side:
+        v = (88, 90, 90, 88, 85, 82, 80, 80, 81, 82, 84, 86)[index] if state == "run" else 80
+        u = 95
+    if low:
+        x, y = 99, 51
     result = pm.copy()
     p = QPainter(result)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -108,6 +115,9 @@ def decorate(pm, state, index, outfit):
             p.translate(52, back)
             p.scale(.95, .94)
             p.translate(-52, -65 - RUN_OFFSETS[index])
+        if low:
+            p.translate(17, 3)
+            p.scale(.9, .94)
         garment(p, outfit.body, QColor(DYES[outfit.fabric][1]), state, index, poses[index])
         p.restore()
     fabric = QLinearGradient(0, -8, 0, 10)

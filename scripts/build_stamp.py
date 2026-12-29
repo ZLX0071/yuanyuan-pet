@@ -3,7 +3,7 @@ from pathlib import Path
 import subprocess
 
 
-def make_hook(root, work):
+def _revision(root):
     def git(*args):
         return subprocess.check_output(["git", *args], cwd=root, text=True,
                                        stderr=subprocess.DEVNULL, timeout=10).strip()
@@ -13,6 +13,12 @@ def make_hook(root, work):
             revision += "+local"
     except (OSError, subprocess.SubprocessError):
         revision = "unknown"
+    return revision
+
+
+def make_hook(root, work):
+    from yuanyuan.profile import REVISION
+    revision = REVISION or _revision(root)
     hook = Path(work) / "yy_build.py"
     hook.parent.mkdir(parents=True, exist_ok=True)
     hook.write_text(f"import sys\nsys._yy_build = {revision!r}\n", encoding="utf-8")

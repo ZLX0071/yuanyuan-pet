@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from yuanyuan.profile import EDITION
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
@@ -301,12 +302,12 @@ def exercise():
 
 
 if __name__ == "__main__":
-    if os.environ.get("YY_CHECKIN_CHILD") == "1" and os.environ.get("YUANYUAN_PROFILE"):
+    if os.environ.get("YY_CHECKIN_CHILD") == "1" and os.environ.get(EDITION.env("PROFILE")):
         exercise()
     else:
         with tempfile.TemporaryDirectory() as folder:
             env = {k: v for k, v in os.environ.items() if not k.startswith("YUANYUAN_")}
-            env.update(YUANYUAN_PROFILE=folder, YY_CHECKIN_CHILD="1")
+            env.update(**{EDITION.env("PROFILE"): folder}, YY_CHECKIN_CHILD="1")
             subprocess.run([sys.executable, __file__, *sys.argv[1:]], env=env, check=True, timeout=45)
             logs = list((Path(folder) / "data/logs").glob("*.log"))
             for path in logs:

@@ -18,6 +18,7 @@ import socket
 import urllib.error
 import urllib.request
 from pathlib import Path
+from yuanyuan.profile import EDITION
 from urllib.parse import urlparse
 
 DEFAULT_CONFIG = {
@@ -55,12 +56,12 @@ def _validate_url(url: str, config: dict | None = None) -> None:
     if not host:
         raise AIError("AI 服务地址缺少主机名")
     port = port or 443
-    trusted = os.getenv("YUANYUAN_AI_TRUSTED_HOST", "")
+    trusted = os.getenv(EDITION.env("AI_TRUSTED_HOST"), "")
     allow_private = (
         config is not None and config.get("environment") is True
-        and config.get("api_key") == os.getenv("YUANYUAN_AI_API_KEY", "").strip()
+        and config.get("api_key") == os.getenv(EDITION.env("AI_API_KEY"), "").strip()
         and bool(config.get("api_key"))
-        and url == os.getenv("YUANYUAN_AI_BASE_URL", "").strip()
+        and url == os.getenv(EDITION.env("AI_BASE_URL"), "").strip()
         and parsed.scheme == "https" and port == 443
         and host == trusted and parsed.netloc in (host, host + ":443")
         and host != "localhost" and not host.endswith(".localhost")
@@ -83,16 +84,16 @@ def _validate_url(url: str, config: dict | None = None) -> None:
 def load_ai_config(path: str | Path) -> dict | None:
     """读取并合并配置；缺失/无 Key 时返回 None（AI 功能优雅降级）。"""
     # Never pair a process credential with a saved (possibly untrusted) endpoint.
-    if "YUANYUAN_AI_API_KEY" in os.environ:
-        key = os.getenv("YUANYUAN_AI_API_KEY", "").strip()
+    if EDITION.env("AI_API_KEY") in os.environ:
+        key = os.getenv(EDITION.env("AI_API_KEY"), "").strip()
         if not key:
             return None
-        url = os.getenv("YUANYUAN_AI_BASE_URL", "").strip()
+        url = os.getenv(EDITION.env("AI_BASE_URL"), "").strip()
         if not url.startswith("https://"):
-            raise AIError("使用环境密钥时请指定 HTTPS 服务地址 YUANYUAN_AI_BASE_URL")
+            raise AIError(f"使用环境密钥时请指定 HTTPS 服务地址 {EDITION.env('AI_BASE_URL')}")
         return _checked_config({
             "api_key": key, "base_url": url,
-            "model": os.getenv("YUANYUAN_AI_MODEL", "deepseek-v4.1-flash"),
+            "model": os.getenv(EDITION.env("AI_MODEL"), "deepseek-v4.1-flash"),
             "environment": True,
         })
     path = Path(path)
@@ -106,6 +107,7 @@ def load_ai_config(path: str | Path) -> dict | None:
     if not isinstance(cfg, dict) or not cfg.get("api_key"):
         return None
     cfg.pop("environment", None)
+    cfg.pop("keychain", None)
     return _checked_config(cfg)
 
 
@@ -125,8 +127,19 @@ def _checked_config(cfg: dict) -> dict:
                 raise ValueError
         except (ValueError, TypeError, OverflowError):
             raise AIError("AI 额度、回复长度和超时必须是正整数") from None
-    _validate_url(merged["base_url"], merged)
+    _validate_destination(merged)
     return merged
+
+
+def _validate_destination(cfg):
+    if not cfg.get("keychain"):
+        _validate_url(cfg["base_url"], cfg)
+        return
+    if EDITION.dual:
+        from .work_service import WORK_URL
+        if WORK_URL and cfg["base_url"] == WORK_URL:
+            return
+    raise AIError("工作服务地址不匹配")
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -137,7 +150,16 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 class Provider:
     def __init__(self, cfg: dict):
         self.cfg = _checked_config(cfg)
-        self._opener = urllib.request.build_opener(_NoRedirect)
+        if self.cfg.get("keychain"):
+            from .work_service import opener
+            self._opener = opener()
+        else:
+            self._opener = urllib.request.build_opener(_NoRedirect)
+
+    @property
+    def single_turn(self) -> bool:
+        """The local work service never authorizes history or background requests."""
+        return bool(self.cfg.get("keychain"))
 
     @property
     def model(self) -> str:
@@ -145,7 +167,7 @@ class Provider:
 
     def chat(self, messages: list[dict], *, allowed=None) -> tuple[str, int]:
         """一次对话。返回 (回复文本, total_tokens)。失败抛 AIError（人话）。"""
-        _validate_url(self.cfg["base_url"], self.cfg)  # 每次请求前复检
+        _validate_destination(self.cfg)  # 每次请求前复检
         body = {
             "model": self.cfg["model"],
             "messages": messages,

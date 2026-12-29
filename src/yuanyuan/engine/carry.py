@@ -2,33 +2,13 @@
 from PyQt6.QtCore import QPointF
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPixmap, QRadialGradient
 
+from . import rig
 from .decor import draw_ball
-
-
-# Lip centre, muzzle tilt in degrees and horizontal offset towards the snout.
-# The last few idle frames tilt the whole head, including the grip.
-_IDLE = (
-    (255, 170, -4, 0), (258, 169, -5, 0), (257, 170, -4, 0),
-    (254, 172, -1, 0), (262, 171, -12, 0), (275, 166, -25, 0),
-    (258, 170, -4, 0), (264, 171, 7, 0),
-)
-_GRIPS = {
-    "idle": _IDLE,
-    "rise": (_IDLE[0], (288, 168, -6, 2), (307, 176, -16, 4),
-             (380, 179, 0, 10), (403, 184, 0, 10)),
-    "walk": ((410, 192, 0, 10),) * 12,
-    "run": (
-        (426, 191, 0, 10), (423, 212, 0, 10), (419, 217, 0, 10),
-        (415, 218, 0, 10), (420, 227, 0, 10), (416, 214, 0, 10),
-        (412, 208, 0, 10), (413, 199, 0, 10), (417, 190, 0, 10),
-        (418, 189, 0, 10), (418, 183, 0, 10), (420, 177, 0, 10),
-    ),
-}
 
 
 def carry_frame(pm: QPixmap, state: str, index: int) -> QPixmap:
     """Keep the muzzle in front of the ball and the collar behind it."""
-    grips = _GRIPS.get(state, ())
+    grips = rig.active.GRIPS.get(state, ())
     if pm.width() != 484 or pm.height() != 380 or not 0 <= index < len(grips):
         return pm
     x, y, tilt, forward = grips[index]
@@ -38,6 +18,8 @@ def carry_frame(pm: QPixmap, state: str, index: int) -> QPixmap:
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.translate(x, y)
         p.rotate(tilt)
+        if rig.active is rig.almond_rig:
+            p.scale(.55, .55)
         # The clipping edge follows the two lobes of the muzzle when facing
         # forward, or the near cheek and underside of the nose in profile.
         lip = QPainterPath(QPointF(-55, -30))

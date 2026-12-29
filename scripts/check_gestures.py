@@ -9,6 +9,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from yuanyuan.profile import EDITION
 
 from PyQt6.QtCore import QEvent, QPointF, Qt
 from PyQt6.QtGui import QMouseEvent, QPixmap
@@ -105,7 +106,7 @@ def main():
         assert not sm.gesturing
         incomplete = StateMachine(pack, {**frames, "rise": []})
         assert "peek" not in incomplete.gestures
-        old_pack = load_pack(ROOT / "pets/yuanyuan")
+        old_pack = load_pack(ROOT / ("pets/demo-blob" if EDITION.community else "pets/yuanyuan"))
         legacy = StateMachine(old_pack, load_frames(old_pack))
         old_pet = PetWindow(old_pack, legacy)
         old_pet.show()
@@ -173,5 +174,5 @@ def main():
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
-        os.environ["YUANYUAN_PROFILE"] = folder
+        os.environ[EDITION.env("PROFILE")] = folder
         main()

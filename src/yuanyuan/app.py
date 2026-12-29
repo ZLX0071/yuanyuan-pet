@@ -13,13 +13,13 @@ import random
 import sys
 import threading
 import time
-import traceback
 from pathlib import Path
+from yuanyuan.profile import EDITION
 
 import psutil
 from PyQt6.QtCore import QLockFile, QProcess, Qt, QTimer
-from PyQt6.QtGui import QAction, QColor, QCursor, QIcon, QPainter, QPixmap
-from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PyQt6.QtGui import QCursor, QIcon, QPixmap
+from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
 
 from yuanyuan.edition import ReleaseCheck, identity, other_copy, explain_switch
 from yuanyuan.ai import memory as pet_memory
@@ -37,12 +37,15 @@ from yuanyuan.content.pack_import import ImportError_ as PackImportError
 from yuanyuan.content.pack_import import import_pack_zip
 from yuanyuan.content.pack_loader import PackError, load_pack
 from yuanyuan.engine.companion import CompanionPanel
-from yuanyuan.engine.animator import GESTURES, StateMachine
+from yuanyuan.engine.animator import StateMachine
+from yuanyuan.engine.tray import HOTKEY, INTERACTION_MENU, make_tray, tray_icon_pixmap
+from yuanyuan.life.pack_storage import archive_path
 from yuanyuan.engine.outfit import RIG, POSES, Outfit, decorate
 from yuanyuan.engine.wardrobe import Wardrobe
 from yuanyuan.engine.workshop import Workshop
 from yuanyuan.life.checkin import CheckIn, LABELS
 from yuanyuan.life.listening import Listening, LISTEN_STYLE
+from yuanyuan.engine import rig
 from yuanyuan.engine.bowls import meal_frame
 from yuanyuan.engine.carry import carry_frame
 from yuanyuan.engine.visits import Visits
@@ -72,24 +75,22 @@ from yuanyuan.sense.hooks import ForegroundPoller, start_hooks
 from yuanyuan.sense.reminders import ReminderScheduler, in_dnd
 from yuanyuan.settings_dialog import SettingsDialog
 
-from yuanyuan.runtime_paths import install_pets, profile_root
+from yuanyuan.instance import InstanceLocks
+from yuanyuan.session_log import install_logging
+from yuanyuan.runtime_paths import community_pack, install_pets, profile_root
 
 FROZEN = getattr(sys, "frozen", False)
 SOURCE_ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parents[2]
 PROJ_ROOT = profile_root(SOURCE_ROOT, sys.platform, FROZEN, os.environ)
 
-APP_VERSION = "2.0.1"
+APP_VERSION = EDITION.version
 PREVIEW = identity(APP_VERSION)
 SILK_PACK = RIG
 PACK_LABELS = {
-    SILK_PACK: "缘缘 · 奶油卷毛",
+    SILK_PACK: f"缘缘 · {EDITION.label}",
     "yuanyuan": "缘缘 · 经典图册",
     "yuanyuan-3d": "缘缘 · 奶油绒 3D",
 }
-HOTKEY = "" if sys.platform == "darwin" else " (Ctrl+Alt+Y)"
-
-INTERACTION_MENU = (("喂食", "feed"), ("摸摸头", "pet"), ("玩球", "play_ball"),
-                    ("握手", "shake"), ("洗澡", "bath"))
 
 
 def night_available(hour, idle_seconds, busy):
@@ -123,134 +124,6 @@ def _size_key(name: str) -> str:
     return "scale_studio" if name in ("yuanyuan-3d", SILK_PACK) else "scale"
 
 
-def _tray_icon_pixmap() -> QPixmap:
-    """菜单栏的小爪印。"""
-    pm = QPixmap(44, 44)
-    pm.fill(Qt.GlobalColor.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#f6d7aa"))
-    for x, y in ((3,13),(12,5),(23,5),(32,13)):
-        p.drawEllipse(x, y, 9, 12)
-    p.drawEllipse(13,19,18,17)
-    p.drawEllipse(9,24,16,14)
-    p.drawEllipse(19,24,16,14)
-    p.end()
-    pm.setDevicePixelRatio(2)
-    return pm
-
-
-def _make_tray(app: QApplication, actions: dict, reminders: ReminderScheduler,
-               rebuild_switch=None) -> tuple[QSystemTrayIcon, dict]:
-    icon = QIcon(_tray_icon_pixmap())
-    icon.setIsMask(sys.platform == "darwin")
-    tray = QSystemTrayIcon(icon, app)
-    menu = QMenu()
-    menu.addAction("打开陪伴面板").triggered.connect(lambda: actions["panel"]())
-    if "journal" in actions:
-        company = menu.addAction("安静陪我 30 分钟")
-        def sync_company():
-            company.setText("恢复日常陪伴" if actions["is_quiet"]() else "安静陪我 30 分钟")
-        company.triggered.connect(lambda: actions["quiet"](not actions["is_quiet"]()))
-        menu.aboutToShow.connect(sync_company)
-        menu.addAction("相处方式…").triggered.connect(lambda: actions["pace"]())
-        menu.addAction("陪伴日记…").triggered.connect(actions["journal"])
-    if "wardrobe" in actions:
-        menu.addAction("缘缘的衣橱…").triggered.connect(actions["wardrobe"])
-        menu.addAction("社区工坊…").triggered.connect(actions["workshop"])
-        menu.addAction("生活角…").triggered.connect(actions["corner"])
-        gestures = menu.addMenu("日常动作")
-        for key, label in GESTURES.items():
-            if key in actions["available_gestures"]:
-                gestures.addAction(label).triggered.connect(lambda _, k=key: actions["gesture"](k))
-        gestures.addSeparator()
-        subtle = gestures.addAction("细微动作 · 呼吸与自然停顿")
-        subtle.setCheckable(True)
-        subtle.setChecked(actions["subtle_enabled"]())
-        subtle.triggered.connect(actions["set_subtle"])
-    menu.addAction("把缘缘叫到当前屏幕").triggered.connect(lambda: actions["recall"]())
-    if sys.platform == "win32":
-        def activate(reason):
-            if reason == QSystemTrayIcon.ActivationReason.Trigger:
-                actions["panel"]()
-        tray.activated.connect(activate)
-    menu.addSeparator()
-    center = menu.addAction("提醒中心…")
-    center.triggered.connect(lambda: actions["recent"]())
-    for label, key in INTERACTION_MENU:
-        act = QAction(label, menu)
-        act.triggered.connect(lambda _=False, k=key: actions[k]())
-        menu.addAction(act)
-    if "throw" in actions:
-        menu.addAction("手动抛球…").triggered.connect(lambda: actions["throw"]())
-    chat = QAction("跟缘缘说话", menu)
-    chat.triggered.connect(lambda: actions["chat"]())
-    menu.addAction(chat)
-    menu.addSeparator()
-    a_focus = QAction("开始专注 (25 分钟)", menu)
-    a_focus.triggered.connect(lambda: actions["toggle_focus"]())
-    a_pause = menu.addAction("暂停专注")
-    a_pause.triggered.connect(lambda: actions["pause_focus"]())
-    menu.addAction(a_focus)
-    a_silent = QAction("暂时隐藏" + HOTKEY, menu)
-    a_silent.triggered.connect(lambda: actions["toggle_silent"]())
-    menu.addAction(a_silent)
-    reminder_refs = {}
-    menu_rem = menu.addMenu("提醒")
-    for kind, label in (("water", "喝水提醒"), ("rest", "久坐提醒")):
-        ra = QAction(label, menu_rem)
-        ra.setCheckable(True)
-        ra.setChecked(reminders.is_enabled(kind))
-        reminder_refs[kind] = ra
-        ra.triggered.connect(lambda on, k=kind: actions["reminder"](k, on))
-        menu_rem.addAction(ra)
-        respond = menu_rem.addMenu(label[:2] + " · 处理提醒")
-        respond.setEnabled(ra.isChecked())
-        ra.toggled.connect(respond.setEnabled)
-        done = respond.addAction("已喝水" if kind == "water" else "已起身")
-        later = respond.addAction("10 分钟后提醒")
-        done.triggered.connect(lambda _, k=kind: actions["respond"](k, False))
-        later.triggered.connect(lambda _, k=kind: actions["respond"](k, True))
-
-        def show_next(k=kind, submenu=respond, title=label[:2]):
-            seconds = max(0, math.ceil(reminders.items[k]["next"] - FocusTimer.now()))
-            when = f"下次约 {math.ceil(seconds / 60)} 分钟后" if seconds else "等待提醒"
-            submenu.setTitle(f"{title} · {when}" if reminders.is_enabled(k) else f"{title} · 已关闭")
-
-        menu_rem.aboutToShow.connect(show_next)
-    menu_rem.addSeparator()
-    menu_rem.addAction("提醒中心…").triggered.connect(lambda: actions["recent"]())
-    menu_rem.addAction("我的记事…").triggered.connect(lambda: actions["notes"]())
-    menu.addSeparator()
-    a_import = QAction("导入宠物包…", menu)
-    a_import.triggered.connect(lambda: actions["import_pack"]())
-    menu.addAction(a_import)
-    menu_switch = menu.addMenu("切换宠物")
-    if rebuild_switch:
-        menu_switch.aboutToShow.connect(lambda: rebuild_switch(menu_switch))
-    a_set = QAction("设置", menu)
-    a_set.triggered.connect(lambda: actions["settings"]())
-    menu.addAction(a_set)
-    menu.addAction("普通 AI 对话记忆…").triggered.connect(lambda: actions["memory"]())
-    storage = menu.addAction("本地存档与备份…")
-    storage.triggered.connect(lambda: actions["storage"]())
-    menu.addSeparator()
-    a_share = QAction("把这只宠物打包分享…", menu)
-    a_share.triggered.connect(lambda: actions["share_pack"]())
-    menu.addAction(a_share)
-    menu.addAction("缘缘 " + PREVIEW).setEnabled(False)
-    a_upd = QAction("检查正式版更新", menu)
-    a_upd.triggered.connect(lambda: actions["check_update"](True))
-    menu.addAction(a_upd)
-    menu.addSeparator()
-    quit_act = menu.addAction("退出")
-    quit_act.triggered.connect(app.quit)
-    tray.setContextMenu(menu)
-    tray.show()
-    return tray, {"storage": storage, "center": center, "silent": a_silent, "focus": a_focus, "pause": a_pause, "menu": menu, "reminders": reminder_refs}
-
-
 def main(argv: list[str]) -> int:
     # 冻结版（--windowed）stdout 编码是 ANSI，中文打印会崩：强制 UTF-8 + 容错替换
     for stream in (sys.stdout, sys.stderr):
@@ -260,16 +133,26 @@ def main(argv: list[str]) -> int:
         except Exception:
             pass
 
+    dual = None
+    if EDITION.dual:
+        if argv == ["--check-work-service"]:
+            from yuanyuan.ai.work_service import check_service
+            return check_service()
+        from yuanyuan.local_profiles import LocalProfiles
+        dual = LocalProfiles(PROJ_ROOT, argv)
     app = QApplication([sys.argv[0], *argv])
-    app.setApplicationName("缘缘桌宠")
+    app.setApplicationName(EDITION.app_name)
     app.setApplicationVersion(APP_VERSION)
-    app.setWindowIcon(QIcon(_tray_icon_pixmap()))
+    app.setWindowIcon(QIcon(tray_icon_pixmap()))
     app.setQuitOnLastWindowClosed(False)
-    folder = PROJ_ROOT / "data"
+    profile = dual.active if dual else PROJ_ROOT
+    folder = profile / "data"
     smoke = any(arg.split("=")[0] == "--smoke" for arg in argv)
     while True:
         try:
             (folder / "logs").mkdir(parents=True, exist_ok=True)
+            if dual:
+                (PROJ_ROOT / "data").mkdir(parents=True, exist_ok=True)
             if FROZEN or PROJ_ROOT != SOURCE_ROOT:
                 bundled = Path(getattr(sys, "_MEIPASS", SOURCE_ROOT)) / "pets"
                 install_pets(bundled, PROJ_ROOT / "pets")
@@ -281,7 +164,8 @@ def main(argv: list[str]) -> int:
                 return 1
     old = sys.stdout, sys.stderr, sys.excepthook
     try:
-        return _run(argv, app, log_file)
+        install_logging(log_file)
+        return _run(argv, app, profile, dual)
     except (OSError, sqlite3.Error) as exc:
         if not smoke:
             from PyQt6.QtWidgets import QMessageBox
@@ -292,14 +176,14 @@ def main(argv: list[str]) -> int:
         log_file.close()
 
 
-def _run(argv, app, log_file):
+def _run(argv, app, profile, dual):
     parser = argparse.ArgumentParser(description="缘缘桌宠")
-    default_pack = PROJ_ROOT / "pets"
+    default_pack = profile / "pets"
     packs = [f.parent for f in default_pack.glob("*/manifest.json") if f.is_file()]
-    config_path = PROJ_ROOT / "data" / "config.json"
+    config_path = profile / "data" / "config.json"
     ui = load_config(config_path).get("ui") or {}
     parser.add_argument("--pack", type=Path, default=_default_pack(packs, ui),
-                        help="宠物包目录（首次默认缘缘 · 奶油卷毛，之后记住选择）")
+                        help=f"宠物包目录（首次默认缘缘 · {EDITION.label}，之后记住选择）")
     parser.add_argument("--smoke", type=float, default=0.0,
                         help="冒烟测试：运行 N 秒后自动退出并截图")
     parser.add_argument("--fast-life", type=float, default=1.0,
@@ -310,43 +194,9 @@ def _run(argv, app, log_file):
                         help="演示编排模式：定时触发互动（配合 --smoke N 供录屏）")
     args = parser.parse_args(argv)
 
-    # ---- 稳定性基建（T5.2）：文件日志 / 全局异常钩子 / 单实例锁 ----
-    class _Tee:
-        def __init__(self, *streams):
-            self._streams = streams
-
-        def write(self, s):
-            for st in self._streams:
-                try:
-                    st.write(s)
-                except Exception:
-                    pass
-
-        def flush(self):
-            for st in self._streams:
-                try:
-                    st.flush()
-                except Exception:
-                    pass
-
-    sys.stdout = _Tee(sys.stdout, log_file)
-    sys.stderr = _Tee(sys.stderr, log_file)
-    last_warning = -float("inf")
-
-    def exception_hook(tp, val, tb):
-        nonlocal last_warning
-        if isinstance(val, (sqlite3.Error, OSError)):
-            now = time.monotonic()
-            if now - last_warning > 60:
-                last_warning = now
-                sys.stderr.write("[存档] " + storage_message(val) + "\n")
-            return
-        sys.stderr.write("".join(traceback.format_exception(tp, val, tb)) + "\n")
-
-    sys.excepthook = exception_hook
-
-    lock = QLockFile(str(PROJ_ROOT / "data" / "yuanyuan.lock"))
-    while not lock.tryLock(200):
+    locks = InstanceLocks(PROJ_ROOT, profile)
+    while conflict := locks.acquire():
+        lock_folder, lock = conflict
         # 仅向持锁的进程发出无内容的召回请求，其他配置和新进程不接收。
         valid, pid, _, _ = lock.getLockInfo()
         if valid and pid > 0 and not args.smoke:
@@ -354,7 +204,7 @@ def _run(argv, app, log_file):
                 explain_switch(PREVIEW)
                 return 0
             try:
-                (PROJ_ROOT / "data" / f".recall-{pid}").touch(exist_ok=False)
+                (lock_folder / f".recall-{pid}").touch(exist_ok=False)
             except FileExistsError:
                 pass  # 合并连续双击
             except OSError:
@@ -365,7 +215,7 @@ def _run(argv, app, log_file):
         if args.smoke:
             return 1
         error = PermissionError() if lock.error() == QLockFile.LockError.PermissionError else OSError()
-        if not StorageDialog(PROJ_ROOT / "data", error=error).exec():
+        if not StorageDialog(lock_folder, error=error).exec():
             return 1
 
     if args.pack is None:
@@ -373,19 +223,26 @@ def _run(argv, app, log_file):
         return 1
 
     try:
-        pack: PetPack = load_pack(args.pack)
+        resources = Path(getattr(sys, "_MEIPASS", SOURCE_ROOT)) / "pets"
+        pack: PetPack = load_pack(community_pack(args.pack, PROJ_ROOT / "pets", resources))
     except PackError as e:
         print(f"❌ 宠物包加载失败：{e}")
         return 1
-    save = open_save(PROJ_ROOT / "data" / f"pet-{pack.name}.db", args.smoke)
+    rig.select(almond=args.pack == dual.corgi if dual else EDITION.community)
+    db_path = archive_path(profile / "data", args.pack, default_pack)
+    save = open_save(db_path, args.smoke)
     if save is None:
         return 1
+    if dual:
+        dual.configure_pet(args.pack, pack)
     interrupted = save.get("session_open") is True
     if interrupted:
         print("[存档] 已检查上次中断的会话", flush=True)
     save.set("session_open", True)
     # 记住这只宠物（P0-1）
     try:
+        if dual and not args.smoke:
+            dual.remember()
         _remember_pack(config_path, pack.path.name, (default_pack / SILK_PACK) in packs)
     except OSError as e:
         print(f"⚠ 记不住上次宠物（{e}）", flush=True)
@@ -404,7 +261,8 @@ def _run(argv, app, log_file):
 
     # AI 层（T4.1）：配置缺失时优雅降级；holder 支持设置界面热替换
     try:
-        cfg = load_ai_config(PROJ_ROOT / "data" / "config.json")
+        local_cfg = dual.ai_config(args.pack, args.smoke) if dual else None
+        cfg = local_cfg or load_ai_config(config_path)
     except AIError as e:
         print(f"[AI] {e}")
         cfg = None
@@ -474,7 +332,7 @@ def _run(argv, app, log_file):
                 if supports_outfit and name == "eat":
                     for kind in ("food", "water"):
                         for full in (True, False):
-                            variant = meal_frame(pm, kind, index*1.6, full=full).scaled(
+                            variant = meal_frame(pm, kind, index, full=full).scaled(
                                 scaled.size(), transformMode=Qt.TransformationMode.SmoothTransformation)
                             variant.setDevicePixelRatio(dpr)
                             result.setdefault(kind if full else "empty_"+kind, []).append(variant)
@@ -495,7 +353,7 @@ def _run(argv, app, log_file):
     focus.restore(save.get("focus_session"), focus.now())
     pending_focus = focus.pending_notice(save, focus.now())
     sm.focus = focus  # 专注时引擎抑制自动行为（安静陪坐）
-    calendar_watch = CalendarWatch(PROJ_ROOT / "data", save=save)
+    calendar_watch = CalendarWatch(profile / "data", save=save)
 
     def apply_stage_scale() -> None:
         sm.pixmaps = build_scaled(pack.scale * evolution.stage_scale(), outfit)
@@ -747,7 +605,10 @@ def _run(argv, app, log_file):
                 "用一两句话回复，像狗狗一样说话，可以偶尔提到当前状态。"
                 + LISTEN_STYLE + (pet_memory.inject_block(save) if include_memory else ""))
 
-    def build_messages(user_text: str) -> list[dict]:
+    def build_messages(user_text: str, provider: Provider) -> list[dict]:
+        if provider.single_turn:
+            return [{"role": "system", "content": build_system(include_memory=False)},
+                    {"role": "user", "content": user_text}]
         history = pet_memory.history_rows(save)
         return [{"role": "system", "content": build_system()}] + history[-6:] + \
                [{"role": "user", "content": user_text}]
@@ -757,7 +618,10 @@ def _run(argv, app, log_file):
             return "（AI 配置已更改，请重新发送）"
         if not _within_budget():
             return "（这个月的脑力额度用完啦，下个月再聊…）"
-        reply, _ = provider.chat(build_messages(user_text))
+        reply, _ = provider.chat(build_messages(user_text, provider))
+        if provider.single_turn:
+            # Avoid leaking a work conversation into future personal history or summaries.
+            return reply
         history = pet_memory.history_rows(save)
         history += [{"role": "user", "content": user_text}, {"role": "assistant", "content": reply}]
         save.set("chat_history", history[-40:])
@@ -921,7 +785,7 @@ def _run(argv, app, log_file):
                 return
             try:
                 reply = _ai_chat(text, provider)
-                if not disclosure and provider is ai_holder["provider"] and _within_budget():
+                if not disclosure and not provider.single_turn and provider is ai_holder["provider"] and _within_budget():
                     try:
                         note = extract_note(provider, text)
                     except AIError:
@@ -943,7 +807,7 @@ def _run(argv, app, log_file):
 
     def maybe_proactive(ev: str) -> None:
         """T4.5 主动搭话：特定感知事件低频触发，每日上限来自宠物包 personality.proactive"""
-        if blocked_speech() or ai_holder["provider"] is None:
+        if blocked_speech() or ai_holder["provider"] is None or ai_holder["provider"].single_turn:
             return
         max_n = int((pack.personality or {}).get("proactive", {}).get("max_per_day", 5))
         key = f"proactive_{time.strftime('%Y%m%d')}"
@@ -1337,6 +1201,9 @@ def _run(argv, app, log_file):
 
         LivingCorner(window, save, lambda: fullscreen["on"],
                      lambda: chat_window.isVisible() or other_busy(), life=evolution)
+    if dual:
+        actions["pets"] = [(label, active, lambda path=folder: switch_to(path))
+                           for label, active, folder in dual.choices(args.pack)]
     panel = CompanionPanel(window, evolution, actions, focus)
     if supports_outfit:
         panel.dress(outfit)
@@ -1387,9 +1254,17 @@ def _run(argv, app, log_file):
 
     def rebuild_switch_menu(menu_switch):
         menu_switch.clear()
-        pets_dir = PROJ_ROOT / "pets"
+        pets_dir = profile / "pets"
         current = window.pack.path.name
+        for label, active, switch in actions.get("pets", ()):
+            item = menu_switch.addAction(label + ("（当前）" if active else ""))
+            item.setEnabled(not active)
+            item.triggered.connect(lambda _=False, fn=switch: fn())
+        if actions.get("pets"):
+            menu_switch.addSeparator()
         for p in sorted(pets_dir.iterdir()) if pets_dir.is_dir() else []:
+            if dual and p.name == SILK_PACK:
+                continue
             if not (p / "manifest.json").is_file():
                 continue
             caption = PACK_LABELS.get(p.name, p.name)
@@ -1399,7 +1274,7 @@ def _run(argv, app, log_file):
             else:
                 act.triggered.connect(lambda _=False, n=p.name: switch_to(n))
 
-    tray, tray_refs = _make_tray(app, actions, reminders, rebuild_switch_menu)
+    tray, tray_refs = make_tray(app, actions, reminders, PREVIEW, rebuild_switch_menu)
     tray_holder["tray"] = tray
     low_space = space_warning(save.path.parent)
 
@@ -1438,7 +1313,7 @@ def _run(argv, app, log_file):
             refresh_recall(reset=True)
         if cfg.get("environment"):
             return
-        save_section(PROJ_ROOT / "data" / "config.json", "ai", cfg)  # 按节合并，不清掉 ui/dnd
+        save_section(profile / "data" / "config.json", "ai", cfg)  # 按节合并，不清掉 ui/dnd
         ai_holder["cfg"] = cfg
         if not cfg.get("api_key"):
             ai_holder["provider"] = None
@@ -1451,7 +1326,7 @@ def _run(argv, app, log_file):
             print(f"⚠ AI 配置无效：{e}", flush=True)
 
     def settings_ai_cfg():
-        if "YUANYUAN_AI_API_KEY" in os.environ:
+        if EDITION.env("AI_API_KEY") in os.environ:
             return ai_holder["cfg"] or {"environment": True}
         return ai_holder["cfg"] or load_config(config_path).get("ai")
 
@@ -1491,8 +1366,8 @@ def _run(argv, app, log_file):
             "open_memory": open_memory,
             "get_schedule": lambda: {"enabled": schedule.enabled, "entries": schedule.entries},
             "save_schedule": lambda data: (save.set("schedule", data), schedule.reload()),
-            "get_dnd": lambda: load_config(PROJ_ROOT / "data" / "config.json").get("dnd") or {},
-            "save_dnd": lambda data: (save_section(PROJ_ROOT / "data" / "config.json", "dnd", data),
+            "get_dnd": lambda: load_config(profile / "data" / "config.json").get("dnd") or {},
+            "save_dnd": lambda data: (save_section(profile / "data" / "config.json", "dnd", data),
                                       dnd_holder.__setitem__("cfg", data)),
             "pack_states": sorted(pack.states),
         }
@@ -1502,11 +1377,11 @@ def _run(argv, app, log_file):
 
     def import_pack_dialog() -> None:
         from PyQt6.QtWidgets import QFileDialog
-        path, _ = QFileDialog.getOpenFileName(window, "选择宠物包 zip", str(PROJ_ROOT), "宠物包 (*.zip)")
+        path, _ = QFileDialog.getOpenFileName(window, "选择宠物包 zip", str(profile), "宠物包 (*.zip)")
         if not path:
             return
         try:
-            name, warns = import_pack_zip(path, PROJ_ROOT / "pets")
+            name, warns = import_pack_zip(path, profile / "pets")
         except (PackImportError, PackError) as e:
             bubble.place_above(window.frameGeometry())
             bubble.show_text(f"（导入失败：{e}）", 10)
@@ -1519,19 +1394,23 @@ def _run(argv, app, log_file):
         bubble.show_text(msg, 12)
         print(f"[导入] 成功：{name}（{path}）", flush=True)
 
-    def switch_to(name: str) -> None:
+    def switch_to(name: str | Path) -> None:
         """切换宠物：拉起新实例（带 --pack）后自己退出"""
         save.set("pet_x", window.x())  # 位置留给下一只（P0-1）
         if getattr(sys, "frozen", False):
-            exe, args = sys.executable, ["--pack", str(PROJ_ROOT / "pets" / name)]
+            exe, args = sys.executable, ["--pack", str(profile / "pets" / name)]
         else:
             exe = sys.executable
-            args = [str(SOURCE_ROOT / "main.py"), "--pack", str(PROJ_ROOT / "pets" / name)]
-        lock.unlock()
+            args = [str(SOURCE_ROOT / "main.py"), "--pack", str(profile / "pets" / name)]
+        locks.release()
+        if dual and FROZEN:
+            os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
         if QProcess.startDetached(exe, args):
             QApplication.quit()
         else:
-            lock.tryLock(200)
+            if locks.acquire():
+                QApplication.quit()
+                return
             bubble.show_text("没能切换宠物，稍后再试。", 5)
 
     def share_pack() -> None:  # P2-5：把当前宠物打包成 zip 分享
@@ -1692,7 +1571,7 @@ def _run(argv, app, log_file):
     aggregator = SenseAggregator(t0=time.monotonic())
     poller = ForegroundPoller()
     last_reply = {"text": None}
-    dnd_holder = {"cfg": load_config(PROJ_ROOT / "data" / "config.json").get("dnd")}  # P0-3 免打扰
+    dnd_holder = {"cfg": load_config(profile / "data" / "config.json").get("dnd")}  # P0-3 免打扰
 
     def quiet_for_visits():
         return (is_quiet() or in_dnd(dnd_holder["cfg"], datetime.datetime.now())
@@ -1909,14 +1788,8 @@ def _run(argv, app, log_file):
             except (OSError, RuntimeError):
                 pass  # 提醒中心仍保留入口。
 
-    request = PROJ_ROOT / "data" / f".recall-{os.getpid()}"
-
     def check_recall():
-        if not request.exists():
-            return
-        try:
-            request.unlink()
-        except OSError:
+        if not locks.requested():
             return
         recall()
         print("[召回] 已响应重复启动", flush=True)
@@ -1958,6 +1831,8 @@ def _run(argv, app, log_file):
 
     app.aboutToQuit.connect(stop_everything)
 
+    if dual and os.environ.pop("YY_SHOW_CHAT_ONCE", "") == "1":
+        QTimer.singleShot(450, open_chat)
     if args.test_chat:
         QTimer.singleShot(5000, lambda: send_chat(args.test_chat))
 
@@ -1978,7 +1853,7 @@ def _run(argv, app, log_file):
         def finish_smoke() -> None:
             cpu = proc.cpu_percent()
             mem = proc.memory_info().rss / 1024 / 1024
-            shot_dir = PROJ_ROOT / "data" / "smoke"
+            shot_dir = profile / "data" / "smoke"
             shot_dir.mkdir(exist_ok=True)
             if last_reply["text"]:  # 截图前把最后一条回复钉在气泡上，便于视觉验收
                 bubble.place_above(window.frameGeometry())

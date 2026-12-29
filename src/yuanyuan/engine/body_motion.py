@@ -4,6 +4,7 @@ from math import sin, cos, tau
 from PyQt6.QtCore import QPointF, QRectF
 from PyQt6.QtGui import QColor, QImage, QPainter, QRadialGradient
 
+from . import rig
 from .departure import launch
 from .portrait import _blend, _mask
 
@@ -135,7 +136,10 @@ def paint_body(painter, pm, pose, phase, contact_offset=0., departure=None, *, t
             standing, progress = departure
             frame = launch(frame, standing, contact_offset, progress, running)
     elif pose == "bow":
-        joint(138, 174, 10*sin(a), 0, ((108, 0), (170, 0)), ((0, 122), (0, 184)))
+        if rig.active is rig.almond_rig:
+            joint(242, 197, 2.8*sin(a), 5*sin(a), ((0, 160), (0, 260)))
+        else:
+            joint(138, 174, 10*sin(a), 0, ((108, 0), (170, 0)), ((0, 122), (0, 184)))
     elif pose == "shake":
         joint(280, 252, 5*sin(a), -4*sin(a),
               ((310, 0), (267, 0)), ((0, 247), (0, 300)), ((0, 198), (0, 156)))

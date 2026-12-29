@@ -2,6 +2,7 @@
 import sqlite3
 from zlib import crc32
 
+from . import rig
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (QApplication, QButtonGroup, QDialog, QGridLayout,
@@ -97,7 +98,7 @@ class Workshop(QDialog):
     def __init__(self, pack, current, commit, save):
         super().__init__()
         if pack.path.name != RIG:
-            raise ValueError("仅支持奶油卷毛")
+            raise ValueError("仅支持" + rig.active.LABEL)
         self.current, self.commit, self.store = current, commit, save
         self.base = QPixmap(str(pack.states["idle"].frame_paths[0]))
         self.saved = []
@@ -124,7 +125,7 @@ class Workshop(QDialog):
         title = QLabel("穿搭工坊")
         title.setObjectName("title")
         header.addWidget(title)
-        header.addWidget(note("  奶油卷毛"))
+        header.addWidget(note("  " + rig.active.LABEL))
         header.addStretch()
         header.addWidget(note("离线画廊  ·  分享码只含穿搭编号"))
         body = QHBoxLayout()
@@ -294,12 +295,12 @@ class Workshop(QDialog):
 
     def show_postcard(self):
         look = self.draft
-        title = next((name for name, sample in EXAMPLES if sample == look), "奶油卷毛")
+        title = next((name for name, sample in EXAMPLES if sample == look), rig.active.LABEL)
         code = encode(look)
         try:
             image = render_card(self.base, look, title, code)
         except ValueError:
-            self.status.setText("无法生成明信片，请检查奶油卷毛素材。")
+            self.status.setText(f"无法生成明信片，请检查{rig.active.LABEL}素材。")
             return
         card = Postcard(self, image, code)
         self.finished.connect(card.reject)

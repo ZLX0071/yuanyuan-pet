@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPushButton,
                              QComboBox, QToolButton, QSizePolicy)
 
 from .looks import FAVORITES, LOOKS, change_favorite, describe, favorites
+from . import rig
 from .inbetweens import half_step
 from .motion import CLIPS, EXPRESSIONS, GESTURES
 from .portrait import paint_portrait
@@ -72,7 +73,7 @@ class Wardrobe(QDialog):
         title.setObjectName("title")
         header.addWidget(title)
         header.addStretch()
-        header.addWidget(QLabel("缘缘   /   奶油卷毛"))
+        header.addWidget(QLabel("缘缘   /   " + rig.active.LABEL))
         screen = self.screen().availableGeometry()
         compact = screen.width() < 770
         if compact:

@@ -3,7 +3,6 @@ import ipaddress
 import json
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 from urllib.parse import urlsplit
 
@@ -27,14 +26,16 @@ def endpoint(path):
     return url, cfg["model"], str(address)
 
 
-def prepare(dest, icon, config=None):
+def prepare(dest, icon, config=None, *, preview=False):
     from prepare_community import prepare as community
     if dest.is_relative_to(ROOT) or (config and config.is_relative_to(ROOT)):
         raise ValueError("Keep private inputs and build output outside the repository")
     values = endpoint(config)
-    community(dest)
-    subprocess.run(["/usr/bin/patch", "-F", "0", "-p1", "-i",
-                    ROOT / "packaging/dual-mac.patch"], cwd=dest, check=True)
+    community(dest, preview=preview, dual=True)
+    package = dest / "src/yuanyuan"
+    modules = ROOT / "packaging/dual"
+    shutil.copyfile(modules / "local_profiles.py", package / "local_profiles.py")
+    shutil.copyfile(modules / "work_service.py", package / "ai/work_service.py")
     (dest / "src/yuanyuan/ai/local_endpoint.py").write_text(
         f"WORK_URL, WORK_MODEL, WORK_ADDRESS = {values!r}\n")
     (dest / "build").mkdir(exist_ok=True)

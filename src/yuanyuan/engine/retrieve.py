@@ -2,6 +2,7 @@
 from math import pi, cos
 from PyQt6.QtCore import QRectF
 from PyQt6.QtGui import QImage, QPainter, QPainterPath, QPixmap
+from . import rig
 from .stance import articulate
 
 
@@ -24,9 +25,15 @@ def bow(standing, head, t):
     chest = QPainterPath()
     chest.moveTo(0, 0)
     chest.lineTo(183, 0)
-    chest.lineTo(183, 177)
-    chest.cubicTo(207, 168, 249, 164, 346, 183)
-    chest.lineTo(347, 380)
+    if rig.active is rig.almond_rig:
+        chest.lineTo(183, 140)
+        chest.lineTo(235, 151)
+        chest.cubicTo(243, 155, 255, 175, 346, 185)
+        chest.lineTo(365, 380)
+    else:
+        chest.lineTo(183, 177)
+        chest.cubicTo(207, 168, 249, 164, 346, 183)
+        chest.lineTo(347, 380)
     chest.lineTo(0, 380)
     chest.closeSubpath()
     p.save()
@@ -37,15 +44,23 @@ def bow(standing, head, t):
     # Separate at the curls above the collar; exclude the tail of the
     # donor. The farthest hat tip limits the reach of the shoulder.
     hair = QPainterPath()
-    hair.moveTo(210, 0)
+    hair.moveTo(232 if rig.active is rig.almond_rig else 210, 0)
     hair.lineTo(484, 0)
-    hair.lineTo(484, 224)
-    hair.lineTo(377, 223)
+    if rig.active is rig.almond_rig:
+        hair.lineTo(484, 258)
+        hair.lineTo(366, 258)
+    else:
+        hair.lineTo(484, 224)
+        hair.lineTo(377, 223)
     hair.cubicTo(352, 177, 337, 208, 299, 178)
-    hair.cubicTo(288, 240, 205, 227, 203, 156)
+    if rig.active is rig.almond_rig:
+        hair.cubicTo(288, 223, 251, 214, 234, 158)
+    else:
+        hair.cubicTo(288, 240, 205, 227, 203, 156)
     hair.closeSubpath()
-    p.translate(215+22*t, 195+42*t)
-    p.rotate(42*t)
+    drop, angle = (4, 34) if rig.active is rig.almond_rig else (42, 42)
+    p.translate(215+22*t, 195+drop*t)
+    p.rotate(angle*t)
     p.translate(-215, -195)
     p.setClipPath(hair)
     draw(head)

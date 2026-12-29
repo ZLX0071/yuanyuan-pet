@@ -7,6 +7,7 @@ from time import perf_counter
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from yuanyuan.profile import EDITION
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QImage, QPainter, QPixmap
@@ -17,6 +18,13 @@ from yuanyuan.engine.portrait import _expression, paint_portrait
 
 app = QApplication([])
 sprites = ROOT / "pets/yuanyuan-silk/sprites"
+# Independent image probes, measured on each atlas.
+if EDITION.community:
+    chest_x, chest_y = range(210, 281, 7), range(215, 291, 5)
+    cheek, nose_bounds = (192, 169), (116, 233, 271, 65)
+else:
+    chest_x, chest_y = range(198, 299, 10), range(222, 317, 6)
+    cheek, nose_bounds = (201, 146), (124, 231, 274, 90)
 fmt = QImage.Format.Format_ARGB32_Premultiplied
 
 
@@ -75,8 +83,8 @@ def check(pm, state, index):
     assert original == pm.toImage().convertToFormat(fmt)
     for frame in (a, b, left, right, *moods, *styled):
         assert frame.copy(*feet) == original.copy(*feet), (state, index, w)
-        for x in range(198, 299, 10):
-            for y in range(222, 317, 6):
+        for x in chest_x:
+            for y in chest_y:
                 assert frame.pixelColor(round(x*w/484), round(y*h/380)).alpha() == 255, (
                     state, index, w, x, y)
         assert all(frame.pixel(x, y) == 0 for x in (0, w-1) for y in range(h))
@@ -137,8 +145,9 @@ print("✓ 闭眼不补光，睁眼形态变化，仰头抚摸的帽顶未裁切
 
 # Track the dark nose independently from the fur, across a complete sway cycle.
 def nose(frame, offset=0):
-    points = [(x, y) for y in range(124, 155) for x in range(231+offset, 274+offset)
-              if frame.pixelColor(x, y).lightness() < 90]
+    top, left, right, limit = nose_bounds
+    points = [(x, y) for y in range(top, 155) for x in range(left+offset, right+offset)
+              if frame.pixelColor(x, y).lightness() < limit]
     return tuple(sum(axis)/len(points) for axis in zip(*points))
 
 
@@ -154,7 +163,7 @@ closed = QPixmap(str(sprites / "pet/02.png"))
 idle = render(closed, "idle", 2, 0.)
 pet = render(closed, "pet", 2, 0.)
 assert idle.copy(201, 124, 20, 9) == pet.copy(201, 124, 20, 9)
-assert pet.pixelColor(201, 146).green() < idle.pixelColor(201, 146).green() - 10
+assert pet.pixelColor(*cheek).green() < idle.pixelColor(*cheek).green() - 10
 print("✓ 抚摸方向、肩部联动、越界与异常力度、镜像、眯眼和脸颊暖色")
 
 centres = [nose(render(raw, "idle", 0, i/30)) for i in range(202)]

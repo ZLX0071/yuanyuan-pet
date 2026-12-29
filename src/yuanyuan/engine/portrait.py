@@ -5,6 +5,8 @@ from math import cos, isfinite, sin, tau
 from PyQt6.QtCore import QPointF, QRectF
 from PyQt6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPixmap, QRadialGradient
 
+from . import rig
+
 _MODE = QPainter.CompositionMode
 
 
@@ -85,7 +87,7 @@ _LIGHTS = {
     "pet": (None, _HALF, None, None, *_TILT, _OPEN),
 }
 _CHEEKS = (((205, 143), (303, 130)), ((201, 143), (296, 135)),
-           ((201, 146), (296, 137)), ((207, 122), (301, 101)),
+           None, ((207, 122), (301, 101)),
            ((201, 146), (296, 124)), ((207, 151), (294, 117)),
            ((201, 141), (296, 132)))
 
@@ -150,7 +152,7 @@ def _expression(source, state, index, lift, stroke, expression, style="", streng
             p.fillRect(-4, -4, 8, 8, light)
             p.restore()
     if warmth:
-        cheeks = _CHEEKS[index] if state == "pet" or index in (4, 5) else _CHEEKS[2]
+        cheeks = (_CHEEKS[index] if state == "pet" or index in (4, 5) else None) or rig.active.CHEEK
         for side, (x, y) in zip((-1, 1), cheeks):
             blush = QRadialGradient(0, 0, 23)
             blush.setColorAt(0, QColor(240, 96, 81, round(warmth*(65+25*side*stroke))))

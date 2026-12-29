@@ -8,12 +8,13 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'src'))
+from yuanyuan.profile import EDITION
 from PyQt6.QtCore import Qt,QPoint
 from PyQt6.QtGui import QPixmap,QImage,QPainter
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtTest import QTest
 from yuanyuan.engine.pet_window import PetWindow
-from yuanyuan.engine.gait import Gait, _CONTACTS
+from yuanyuan.engine.gait import Gait
 from yuanyuan.engine.carry import carry_frame
 from yuanyuan.engine.body_motion import chase_transfer, paint_body
 from yuanyuan.engine.animator import StateMachine
@@ -144,6 +145,8 @@ if silk:
 
     from yuanyuan.engine.inbetweens import half_step
 
+    crossing = "yuanyuan.engine.almond_steps" if EDITION.community else "yuanyuan.engine.inbetweens"
+
     # Compare each crossing with the same half step without depth mattes.
     # The ball and clothing above the joint must be identical. A distinct
     # silhouette must remain at desktop size as well as at atlas resolution.
@@ -151,7 +154,7 @@ if silk:
         for i in indices:
             original = QPixmap(str(pack.states[clip].frame_paths[i]))
             for art in (frames[clip][i], carry_frame(original, clip, i)):
-                with patch("yuanyuan.engine.inbetweens.separate", lambda img, *_: img):
+                with patch(crossing + ".separate", lambda img, *_: img):
                     flat = half_step(art, clip, i).toImage()
                 depth = half_step(art, clip, i).toImage()
                 w, h = depth.width(), depth.height()
@@ -351,7 +354,7 @@ if silk:
     def expanded(gait, clip):
         gait.switch("idle", "walk", 0, 1)
         gait.clip = clip
-        points = [x for x, _ in _CONTACTS[clip]]
+        points = [x for x, _ in gait.contacts[clip]]
         samples = []
         for i, (a, b) in enumerate(zip(points, points[1:] + [gait.STRIDE[clip]])):
             idx = (2+i) % 12
@@ -391,7 +394,7 @@ if silk:
         # Verify the actual dressed cache and the old cadence opt-out.
         gait.switch("idle", "walk", 0, 1)
         gait.clip = clip
-        gait.phase = _CONTACTS[clip][1][0] / 2 / gait.STRIDE[clip]
+        gait.phase = gait.contacts[clip][1][0] / 2 / gait.STRIDE[clip]
         first = pose(1)[0]
         sm.subtle_motion = False
         assert pose(1)[0] in keys[clip]
@@ -412,7 +415,10 @@ if silk:
 
     # Probe opaque pixels across the front paw. Measure actual travel of
     # the planted paw between successive contact keys in desktop points.
+    paw_x, paw_y = (245, 337) if EDITION.community else (224, 364)
     for clip, distances in (("walk", (0, 10, 21)), ("run", (0, 39, 59))):
+        if EDITION.community:
+            distances = [i*gait.STRIDE[clip]/12 for i in range(3)]
         gait.switch("idle", "walk", 0, 1)
         gait.advance(1, 484, clip)
         planted = []
@@ -421,7 +427,7 @@ if silk:
             key, _, offset = pose(1)
             assert key == keys[clip][i]
             art = QImage(str(pack.states[clip].frame_paths[i]))
-            xs = [x for x in range(224, 400) if art.pixelColor(x, 364).alpha() > 100]
+            xs = [x for x in range(paw_x, 400) if art.pixelColor(x, paw_y).alpha() > 100]
             assert len(xs) > 30
             planted.append((distance + offset + (min(xs)+max(xs))/2) * 115 / 484)
         slip = max(planted) - min(planted)
@@ -432,6 +438,8 @@ if silk:
     # both loaded half steps. Compare the final contact strip, not just the
     # input drawings. The front-paw centre is measured at native resolution.
     for clip, distances in (("walk", (0, 5, 10, 15.5, 21)), ("run", (0, 19.5, 39, 49, 59))):
+        if EDITION.community:
+            distances = [i*gait.STRIDE[clip]/24 for i in range(5)]
         atlas = [decorate(QPixmap(str(path)), clip, i, garments)
                  for i, path in enumerate(pack.states[clip].frame_paths)]
         rig = Gait(sm)
@@ -454,7 +462,7 @@ if silk:
                 assert frame.copy(0, 322, 484, 58) == original.copy(0, 322, 484, 58)
                 for left in (95, 240):
                     assert frame.copy(left, 195, 65, 67) != original.copy(left, 195, 65, 67)
-                xs = [x for x in range(224, 400) if frame.pixelColor(x, 364).alpha() > 100]
+                xs = [x for x in range(paw_x, 400) if frame.pixelColor(x, paw_y).alpha() > 100]
                 assert len(xs) > 30
                 planted.append((distance+rig.offset_x+(min(xs)+max(xs))/2)*115/484)
         slip = max(planted)-min(planted)

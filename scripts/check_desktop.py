@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from yuanyuan.profile import EDITION
 from yuanyuan.runtime_paths import install_pets, profile_root
 from yuanyuan.sense import hooks
 from yuanyuan import autostart
@@ -24,21 +25,22 @@ class Desktop(unittest.TestCase):
     def test_frozen_and_source(self):
         self.assertEqual(profile_root(self.exe, "win32", False, self.env), self.exe)
         self.assertEqual(profile_root(self.exe, "win32", True, self.env),
-                         self.root / "本机应用" / "YuanyuanPet")
+                         self.root / "本机应用" / EDITION.directory)
         with patch.object(Path, "home", return_value=self.root):
             self.assertEqual(profile_root(self.exe, "win32", True, {}),
-                             self.root / "AppData/Local/YuanyuanPet")
+                             self.root / "AppData/Local/" / EDITION.directory)
             self.assertEqual(profile_root(self.exe, "darwin", True, self.env),
-                             self.root / "Library/Application Support/YuanyuanPet")
+                             self.root / "Library/Application Support/" / EDITION.directory)
 
     def test_legacy_portable_and_override(self):
+        expected = self.root / "本机应用" / EDITION.directory if EDITION.community else self.exe
         marker = self.exe / "portable.flag"
         marker.touch()
-        self.assertEqual(profile_root(self.exe, "win32", True, self.env), self.exe)
+        self.assertEqual(profile_root(self.exe, "win32", True, self.env), expected)
         marker.unlink()
         (self.exe / "data").mkdir()
-        self.assertEqual(profile_root(self.exe, "win32", True, self.env), self.exe)
-        self.env["YUANYUAN_PROFILE"] = str(self.root / "隔离 测试")
+        self.assertEqual(profile_root(self.exe, "win32", True, self.env), expected)
+        self.env[EDITION.env("PROFILE")] = str(self.root / "隔离 测试")
         for platform in ("darwin", "win32"):
             self.assertEqual(profile_root(self.exe, platform, True, self.env), self.root / "隔离 测试")
 

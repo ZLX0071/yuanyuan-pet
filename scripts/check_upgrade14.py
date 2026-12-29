@@ -6,6 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from yuanyuan.profile import EDITION
 
 from yuanyuan.app import APP_VERSION, PACK_LABELS, SILK_PACK, _default_pack, _remember_pack, _size_key
 from yuanyuan.config import load_config, save_section
@@ -13,8 +14,8 @@ from yuanyuan.life.save import Save
 
 
 def check(root: Path) -> None:
-    assert APP_VERSION == "2.0.1" and SILK_PACK == "yuanyuan-silk"
-    assert PACK_LABELS[SILK_PACK] == "缘缘 · 奶油卷毛"
+    assert APP_VERSION == ("2.0.2" if EDITION.community else "2.0.1") and SILK_PACK == "yuanyuan-silk"
+    assert PACK_LABELS[SILK_PACK] == ("缘缘 · 杏仁柯基" if EDITION.community else "缘缘 · 奶油卷毛")
     silk, classic, studio, custom = [root / name for name in
                                     (SILK_PACK, "yuanyuan", "yuanyuan-3d", "my-pet")]
     all_packs = [custom, classic, studio, silk]

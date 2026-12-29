@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from yuanyuan.profile import EDITION
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
@@ -186,8 +187,8 @@ def drive():
 
 if __name__ == "__main__":
     # On Windows Qt holds the lock until process exit. The parent owns cleanup.
-    if os.environ.get("YY_PACE_CHILD") == "1" and os.environ.get("YUANYUAN_PROFILE"):
-        tmp = os.environ["YUANYUAN_PROFILE"]
+    if os.environ.get("YY_PACE_CHILD") == "1" and os.environ.get(EDITION.env("PROFILE")):
+        tmp = os.environ[EDITION.env("PROFILE")]
         from yuanyuan import app
         rollover(Path(tmp))
         with patch.object(QApplication, "exec", staticmethod(drive)), patch.object(QSystemTrayIcon, "showMessage"), \
@@ -195,7 +196,7 @@ if __name__ == "__main__":
             assert app.main(["--smoke", "60", "--fast-life", "0"]) == 0
     else:
         with tempfile.TemporaryDirectory() as folder:
-            env = dict(os.environ, YUANYUAN_PROFILE=folder, YY_PACE_CHILD="1")
+            env = dict(os.environ, **{EDITION.env("PROFILE"): folder}, YY_PACE_CHILD="1")
             subprocess.run([sys.executable, __file__, *sys.argv[1:]], env=env,
                            check=True, timeout=45)
             logs = list((Path(folder) / "data/logs").glob("*.log"))

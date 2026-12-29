@@ -2,6 +2,7 @@
 from PyQt6.QtCore import QRectF
 from PyQt6.QtGui import QImage, QPainter, QPixmap
 
+from . import rig
 from .crossing import separate
 from .portrait import _blend, _mask
 
@@ -31,6 +32,9 @@ _KEYS = {
 
 def half_step(pm, clip, index):
     """Pose one dressed frame. Preserve the original head, grip and accessories."""
+    if rig.active is rig.almond_rig:
+        from .almond_steps import half_step as almond_step
+        return almond_step(pm, clip, index)
     lift, hind_x, hind_y, fore_x, fore_y = _KEYS[clip][index]
     source = pm.toImage().convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
     source.setDevicePixelRatio(1)

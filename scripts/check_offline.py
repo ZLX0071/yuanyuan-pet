@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from yuanyuan.profile import EDITION
 
 from yuanyuan.ai import memory, notes
 from yuanyuan.ai.provider import AIError, Provider, load_ai_config
@@ -94,13 +95,13 @@ class Offline(unittest.TestCase):
 
     def test_environment(self):
         self.path.write_text('{"ai":{"api_key":"old","base_url":"https://other.invalid"}}')
-        with patch.dict("os.environ", {"YUANYUAN_AI_API_KEY": "mock"}):
+        with patch.dict("os.environ", {EDITION.env("AI_API_KEY"): "mock"}):
             with self.assertRaises(AIError):
                 load_ai_config(self.path)
-            with patch.dict("os.environ", {"YUANYUAN_AI_BASE_URL": "http://test.invalid/v1"}):
+            with patch.dict("os.environ", {EDITION.env("AI_BASE_URL"): "http://test.invalid/v1"}):
                 with self.assertRaises(AIError):
                     load_ai_config(self.path)
-            with patch.dict("os.environ", {"YUANYUAN_AI_BASE_URL": "https://test.invalid/v1"}):
+            with patch.dict("os.environ", {EDITION.env("AI_BASE_URL"): "https://test.invalid/v1"}):
                 cfg = load_ai_config(self.path)
                 self.assertEqual(cfg["model"], "deepseek-v4.1-flash")
                 self.open.return_value = io.BytesIO(
@@ -110,13 +111,13 @@ class Offline(unittest.TestCase):
                 self.assertEqual(req.full_url, "https://test.invalid/v1/chat/completions")
                 self.assertEqual(req.get_header("Authorization"), "Bearer mock")
                 self.assertNotIn(b"mock", req.data)
-        with patch.dict("os.environ", {"YUANYUAN_AI_API_KEY": ""}):
+        with patch.dict("os.environ", {EDITION.env("AI_API_KEY"): ""}):
             self.assertIsNone(load_ai_config(self.path))
 
     def test_trusted_gateway(self):
         host = "gateway.example.invalid"
-        env = {"YUANYUAN_AI_API_KEY": "dummy", "YUANYUAN_AI_TRUSTED_HOST": host,
-               "YUANYUAN_AI_BASE_URL": f"https://{host}/v1"}
+        env = {EDITION.env("AI_API_KEY"): "dummy", EDITION.env("AI_TRUSTED_HOST"): host,
+               EDITION.env("AI_BASE_URL"): f"https://{host}/v1"}
         def dns(ip):
             return [(0, 0, 0, "", (ip, 443))]
         with patch.dict("os.environ", env), patch("socket.getaddrinfo") as lookup:
@@ -125,12 +126,12 @@ class Offline(unittest.TestCase):
                 client = Provider(load_ai_config(self.path))
                 self.open.return_value = io.BytesIO(b'{"choices":[{"message":{"content":"OK"}}]}')
                 self.assertEqual(client.chat([])[0], "OK")
-            for changes in ({"YUANYUAN_AI_TRUSTED_HOST": "other.invalid"},
-                            {"YUANYUAN_AI_TRUSTED_HOST": ""},
-                            {"YUANYUAN_AI_BASE_URL": f"https://{host}:8443/v1"},
-                            {"YUANYUAN_AI_BASE_URL": f"http://{host}/v1"},
-                            {"YUANYUAN_AI_BASE_URL": "https://localhost",
-                             "YUANYUAN_AI_TRUSTED_HOST": "localhost"}):
+            for changes in ({EDITION.env("AI_TRUSTED_HOST"): "other.invalid"},
+                            {EDITION.env("AI_TRUSTED_HOST"): ""},
+                            {EDITION.env("AI_BASE_URL"): f"https://{host}:8443/v1"},
+                            {EDITION.env("AI_BASE_URL"): f"http://{host}/v1"},
+                            {EDITION.env("AI_BASE_URL"): "https://localhost",
+                             EDITION.env("AI_TRUSTED_HOST"): "localhost"}):
                 with patch.dict("os.environ", changes), self.assertRaises(AIError):
                     load_ai_config(self.path)
             for ip in ("127.0.0.1", "169.254.169.254", "0.0.0.0", "::1", "fd00::1", "100.64.0.1"):
@@ -139,7 +140,7 @@ class Offline(unittest.TestCase):
                     client.chat([])
         self.path.write_text('{"ai":{"environment":true,"api_key":"dummy",'
                              '"base_url":"https://gateway.example.invalid/v1"}}')
-        with patch.dict("os.environ", {"YUANYUAN_AI_TRUSTED_HOST": host}), \
+        with patch.dict("os.environ", {EDITION.env("AI_TRUSTED_HOST"): host}), \
                 patch("socket.getaddrinfo", return_value=dns("10.1.1.4")), self.assertRaises(AIError):
             load_ai_config(self.path)
 

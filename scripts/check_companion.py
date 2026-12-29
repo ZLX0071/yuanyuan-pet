@@ -10,6 +10,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from yuanyuan.profile import EDITION
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
@@ -57,7 +58,18 @@ def check():
     chat.hide()
     switch = next(a.menu() for a in menu.actions() if "切换宠物" in a.text())
     switch.aboutToShow.emit()
-    assert len(switch.actions()) >= 6
+    if EDITION.dual:
+        assert [a.text() for a in switch.actions()] == [
+            "杏仁 · 柯基（当前）", "", "bunny-blob", "demo-blob", "orange-blob"]
+        assert switch.actions()[1].isSeparator() and not switch.actions()[0].isEnabled()
+        assert pet.gait.STRIDE["walk"] < 100
+    elif EDITION.community:
+        assert [a.text() for a in switch.actions()] == [
+            yy.PACK_LABELS.get(key, key) + ("（当前）" if key == yy.SILK_PACK else "")
+            for key in ("bunny-blob", "demo-blob", "orange-blob", "yuanyuan-silk")]
+        assert [a.isEnabled() for a in switch.actions()] == [True, True, True, False]
+    else:
+        assert len(switch.actions()) >= 6
     if len(QApplication.screens()) > 1:
         for screen in reversed(QApplication.screens()):
             pet.place_on(screen)
@@ -276,12 +288,12 @@ if __name__ == '__main__':
     if len(sys.argv) == 1:
         with tempfile.TemporaryDirectory() as tmp:
             env = {k: v for k, v in os.environ.items() if not k.startswith("YUANYUAN_")}
-            env.update(YUANYUAN_PROFILE=tmp, YY_COMPANION_CHILD="1")
+            env.update(**{EDITION.env("PROFILE"): tmp}, YY_COMPANION_CHILD="1")
             result = subprocess.run([sys.executable, __file__, "--child"], env=env, timeout=45)
             raise SystemExit(result.returncode)
     if sys.argv[1:] != ["--child"] or not os.environ.get("YY_COMPANION_CHILD"):
         raise SystemExit("请直接运行脚本创建临时存档")
-    tmp = os.environ["YUANYUAN_PROFILE"]
+    tmp = os.environ[EDITION.env("PROFILE")]
     original = QApplication.exec
     errors = []
 

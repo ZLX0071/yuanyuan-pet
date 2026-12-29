@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from yuanyuan.profile import EDITION
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
@@ -129,7 +130,7 @@ def exercise():
             life.hydration = 1
             assert not home.idle(now-10, 10)
             assert not home.trip and not home.asking
-            db = Save(next((Path(os.environ["YUANYUAN_PROFILE"])/"data").glob("pet-*.db")))
+            db = Save(next((Path(os.environ[EDITION.env("PROFILE")])/"data").glob("pet-*.db")))
             reopened = Evolution(pet.pack, db)
             clone = PetWindow(pet.pack, StateMachine(pet.pack, sm.pixmaps))
             restarted = LivingCorner(clone, db, lambda: False, lambda: False, reopened)
@@ -147,11 +148,11 @@ def exercise():
 
 if __name__ == "__main__":
     # Windows keeps Qt's single-instance lock open until the application process exits.
-    if os.environ.get("YY_CARE_CHILD") == "1" and os.environ.get("YUANYUAN_PROFILE"):
+    if os.environ.get("YY_CARE_CHILD") == "1" and os.environ.get(EDITION.env("PROFILE")):
         exercise()
     else:
         with tempfile.TemporaryDirectory() as folder:
-            env = dict(os.environ, YUANYUAN_PROFILE=folder, YY_CARE_CHILD="1")
+            env = dict(os.environ, **{EDITION.env("PROFILE"): folder}, YY_CARE_CHILD="1")
             subprocess.run([sys.executable, __file__, *sys.argv[1:]], env=env,
                            check=True, timeout=45)
             logs = list((Path(folder) / "data/logs").glob("*.log"))

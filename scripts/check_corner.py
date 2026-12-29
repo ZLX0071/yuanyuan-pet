@@ -9,6 +9,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from yuanyuan.profile import EDITION
 from PyQt6.QtCore import Qt, QRect
 from PyQt6.QtGui import QPainter, QPixmap
 from PyQt6.QtTest import QTest
@@ -219,5 +220,5 @@ def main(tmp):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        os.environ["YUANYUAN_PROFILE"] = tmp
+        os.environ[EDITION.env("PROFILE")] = tmp
         main(tmp)

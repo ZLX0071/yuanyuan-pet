@@ -1,5 +1,6 @@
 """隔离验证 SQLite 崩溃恢复、磁盘满、只读、备份和损坏处理。"""
 from contextlib import closing
+import json
 import os
 from types import SimpleNamespace
 from pathlib import Path
@@ -20,6 +21,57 @@ class StorageTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
         self.path = self.folder / "pet-缘缘.db"
+
+    def test_pack_identity_and_legacy_backup(self):
+        from yuanyuan.life.pack_storage import archive_path
+        pets = self.folder / "pets"
+        def install(key, name):
+            folder = pets / key
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "manifest.json").write_text(json.dumps({"meta": {"name": name}}))
+            return folder
+
+        def path(folder):
+            return archive_path(self.folder, folder, pets)
+
+        silk, classic, other = [install(key, "缘缘") for key in ("yuanyuan-silk", "yuanyuan", "custom")]
+        old = install("luna", "月亮")
+        first, second = [install(key, "重名") for key in ("one", "two")]
+        legacy = self.folder / "pet-月亮.db"
+        ambiguous = self.folder / "pet-重名.db"
+        for file in (self.path, legacy, ambiguous):
+            with closing(Save(file)) as db:
+                db.set("notes", ["旧记事"])
+        before = ambiguous.read_bytes()
+        with patch("os.replace", side_effect=PermissionError), self.assertRaises(PermissionError):
+            path(silk)
+        self.assertEqual(path(silk), self.path)
+        external = self.folder / "other/yuanyuan-silk"
+        external.mkdir(parents=True)
+        self.assertEqual(len({path(p) for p in (silk, classic, other, external, first, second)}), 6)
+        for folder in (classic, other, external, first, second):
+            with closing(Save(path(folder), recover=False)) as db:
+                self.assertIsNone(db.get("notes"))
+                db.set("notes", [folder.name])
+        self.assertEqual(ambiguous.read_bytes(), before)
+        with closing(Save(path(install("custom", "另一只")), recover=False)) as db:
+            self.assertEqual(db.get("notes"), ["custom"])
+        self.assertEqual(path(install("luna", "改名")), legacy)
+        self.assertNotEqual(path(install("new", "月亮")), legacy)
+        with closing(Save(path(old), recover=False)) as db:
+            backup = db.export(self.folder)
+        legacy.write_bytes(b"broken")
+        with self.assertRaises(sqlite3.DatabaseError):
+            Save(path(old), recover=False)
+        Save.restore(path(old), backup)
+        with closing(Save(path(old), recover=False)) as db:
+            self.assertEqual(db.get("notes"), ["旧记事"])
+        index = self.folder / "pack-archives.json"
+        for content in ("{", '{"archives":{"x":"pet-缘缘.db"}}', '{"archives":{"x":"pet-../a.db"}}'):
+            index.write_text(content, encoding="utf8")
+            with self.assertRaises(OSError):
+                path(silk)
+            self.assertEqual(index.read_text(encoding="utf8"), content)
 
     def test_read_error_is_not_missing(self):
         with closing(Save(self.path)) as db:

@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from yuanyuan.profile import EDITION
 BASE = dt.datetime(2026, 1, 1, 23, 20).timestamp()
 STEPS = {"start": 0, "pause": 5, "wake": 10, "deliver": 46, "repeat": 47, "expired": 80, "final": 81, "history": 82, "reopened": 83,
          "reschedule": 84, "before_due": 85, "due": 87, "after_due": 88,
@@ -335,20 +336,20 @@ def child(step):
 
 if __name__ == "__main__":
     if len(sys.argv) > 1:
-        if not os.environ.get("YUANYUAN_PROFILE") or not os.environ.get("YY_TEST_CHILD"):
+        if not os.environ.get(EDITION.env("PROFILE")) or not os.environ.get("YY_TEST_CHILD"):
             raise SystemExit("请直接运行脚本创建临时存档")
         raise SystemExit(child(sys.argv[1]))
     with tempfile.TemporaryDirectory() as tmp:
-        env = dict(os.environ, YUANYUAN_PROFILE=tmp, YY_TEST_CHILD="1")
+        env = dict(os.environ, **{EDITION.env("PROFILE"): tmp}, YY_TEST_CHILD="1")
         env.setdefault("QT_QPA_PLATFORM", "offscreen")
         for k in list(env):
-            if k.startswith("YUANYUAN_AI_"):
+            if k.startswith(("YUANYUAN_AI_", "YUANYUAN_RC_AI_")):
                 del env[k]
         for name in STEPS:
             if name == "quiet_start":
-                env["YUANYUAN_PROFILE"] = str(Path(tmp, "quiet"))
+                env[EDITION.env("PROFILE")] = str(Path(tmp, "quiet"))
             if name == "cn_setup":
-                env["YUANYUAN_PROFILE"] = str(Path(tmp, "cn"))
+                env[EDITION.env("PROFILE")] = str(Path(tmp, "cn"))
             result = subprocess.run([sys.executable, __file__, name], env=env, capture_output=True, timeout=30)
             if result.returncode:
                 sys.stderr.buffer.write(result.stdout + result.stderr)

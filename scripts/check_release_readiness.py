@@ -31,7 +31,7 @@ def run(root):
 
     write("LICENSE", "MIT License")
     write("src/yuanyuan/app.py", 'APP_VERSION = "2.0.0"')
-    spec = """Analysis([], datas=[(str(base/'pets'), 'pets')])
+    spec = """Analysis([], datas=[(str(base / 'pets' / name), 'pets/' + name) for name in EDITION.packs])
 BUNDLE(info_plist={'CFBundleShortVersionString': '2.0.0'})"""
     write("packaging/mac.spec", spec)
     builder = """PACKS = "demo".split()
@@ -65,7 +65,13 @@ raise RuntimeError("must never execute")
     write("scripts/build_windows.py", builder)
     write("packaging/mac.spec", spec.replace("2.0.0", "1.4.0"))
     check(root, 1, "APP_VERSION")
-    write("packaging/mac.spec", spec.replace("/'pets'", "/'other'"))
+    write("packaging/mac.spec", spec.replace("/ 'pets'", "/ 'other'"))
+    check(root, 1, "mac.spec")
+    write("packaging/mac.spec", spec)
+    write("packaging/mac.spec", spec.replace("EDITION.packs", "unknown_packs()"))
+    check(root, 1, "mac.spec")
+    write("packaging/mac.spec", spec.replace("[(str(base / 'pets' / name), 'pets/' + name) for name in EDITION.packs]",
+                                             "[(str(base / 'pets'), 'pets')]"))
     check(root, 1, "mac.spec")
     write("packaging/mac.spec", spec)
     link = frame.parent / "cycle"

@@ -35,3 +35,24 @@ jobs:
           path: dist/YuanyuanPet/
           if-no-files-found: error
           retention-days: 30
+
+  community-mac:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: arm64
+      - run: python -m pip install -r requirements-mac.lock
+      - name: 准备社区版并核对隔离边界
+        run: |
+          python scripts/check_editions.py
+          python scripts/prepare_community.py "$RUNNER_TEMP/community"
+      - name: 社区版素材、离屏、原生窗口、打包与重启验收
+        run: |
+          cd "$RUNNER_TEMP/community"
+          python scripts/verify_mac.py

@@ -11,6 +11,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from yuanyuan.profile import EDITION
 from PyQt6.QtCore import QObject, Qt, pyqtSignal
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QWidget
@@ -97,7 +98,7 @@ def main():
     preview = args.parse_args().preview
     app = QApplication([])
     pet = QWidget()
-    pet.pack = load_pack(ROOT / "pets/yuanyuan")
+    pet.pack = load_pack(ROOT / ("pets/yuanyuan-silk" if EDITION.community else "pets/yuanyuan"))
     pet.pack.scale = .28
     pet.sm = type("State", (), {"current": "idle", "roaming": True})()
     pet.ball = QWidget()

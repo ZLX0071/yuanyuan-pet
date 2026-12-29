@@ -9,13 +9,14 @@ from pathlib import Path
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QMessageBox
 import psutil
+from .profile import EDITION
 
 API = "https://api.github.com/repos/ZLX0071/yuanyuan-pet/releases/latest"
 
 
 def identity(version):
     revision = getattr(sys, "_yy_build", "源码运行")
-    return f"{version} · 第八阶段 · {revision}"
+    return f"{version} · {EDITION.stage} · {revision}"
 
 
 def other_copy(pid):

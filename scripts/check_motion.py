@@ -7,6 +7,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from yuanyuan.profile import EDITION
 
 from PyQt6.QtCore import QPoint, QRect, Qt
 from PyQt6.QtGui import QPixmap
@@ -20,7 +21,7 @@ from yuanyuan.engine.pet_window import PetWindow
 
 def main():
     app = QApplication([])
-    pack = load_pack(ROOT / "pets/yuanyuan")
+    pack = load_pack(ROOT / ("pets/demo-blob" if EDITION.community else "pets/yuanyuan"))
     pm = QPixmap(240, 200)
     pm.setDevicePixelRatio(2)
     pm.fill(Qt.GlobalColor.white)

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import sys
+from .profile import EDITION
 from typing import Literal
 
 if sys.platform == "win32":
     import winreg
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-RUN_NAME = "YuanyuanPet"
+RUN_NAME = EDITION.directory
 
 
 def get_autostart(command: str | None = None) -> bool | Literal["other"]:

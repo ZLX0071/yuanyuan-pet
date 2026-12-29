@@ -1,6 +1,16 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from yuanyuan.profile import EDITION
+
 # 明确列入离线检查，防止新加入的服务脚本被误执行。
 OFFLINE = ("release_readiness throw flight fetch_game memory pace portrait rhythm checkin aftercare tomorrow context listening looks workshop chat_actions chat_cues shared_chat recall diary journal visits presence care supplies dining needs corner fitting wardrobe gestures desktop notes official_calendar inbox companion gait export import loader m45 motion offline p0 p1 "
            "panel platform recovery save schedule sense storage timers upgrade14").split()
+
+
+if EDITION.kind == "community":
+    OFFLINE.insert(0, "community")
 
 
 def wait_life_tick(life, *, frozen):

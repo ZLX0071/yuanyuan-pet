@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from yuanyuan.profile import EDITION
 from yuanyuan.life.journal import Journal, KEY, LABELS, recent_week
 from yuanyuan.life.save import Save
 
@@ -252,7 +253,7 @@ def check(path, clock):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, YUANYUAN_PROFILE=folder), \
+    with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, **{EDITION.env("PROFILE"): folder}), \
             patch("yuanyuan.life.journal._today", return_value=TODAY) as clock:
         check(Path(folder) / "journal.db", clock)
     print("通过：日记白名单、偏好衰减与封顶、闰日、暂停、删除、90 天滚动、重启和事务回滚")
