@@ -80,6 +80,10 @@ def exercise():
                     return
             raise AssertionError("聊天事件未按时到达")
 
+        def until_complete(condition):
+            # A delta can already contain the entire answer before Qt processes done.
+            until(lambda: not window.pending and condition())
+
         def send(text):
             window.edit.setText(text)
             QTest.keyClick(window.edit, Qt.Key.Key_Return)
@@ -100,17 +104,17 @@ def exercise():
         assert window.edit.width() > 110 and window.view.height() > 40
         grab("stream")
         release.set()
-        until(lambda: note_started.is_set() and "一起去吧" in view())
+        until_complete(lambda: note_started.is_set() and "一起去吧" in view())
         assert view().count("我在听") == 1 and not window.pending and not app.pending_notes(save)
         assert len(save.get("chat_history")) == 20
         send("下一轮")
-        until(lambda: "<b>普通文本</b>" in view())
+        until_complete(lambda: "<b>普通文本</b>" in view())
         assert len(save.get("chat_history")) == 22 and not note.is_set()
         note.set()
         until(lambda: summary_started.is_set() and "记下啦" in view())
         assert len(app.pending_notes(save)) == 1
         send("摘要期间")
-        until(lambda: view().count("<b>普通文本</b>") == 2)
+        until_complete(lambda: view().count("<b>普通文本</b>") == 2)
         summary.set()
         until(lambda: save.get("memory_facts") == ["喜欢散步"])
         rows = save.get("chat_history")
@@ -128,7 +132,7 @@ def exercise():
         assert window.edit.text() == "未发草稿" and not window.pending
         assert "已停止回复" in view() and "第一段" not in view()
         send("立即继续")
-        until(lambda: view().count("<b>普通文本</b>") == 3)
+        until_complete(lambda: view().count("<b>普通文本</b>") == 3)
         cancelled.set()
         QTest.qWait(90)
         assert "不应出现" not in view() and not any(t == "排队消息" for _, t in calls)

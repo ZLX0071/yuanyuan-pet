@@ -56,3 +56,12 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/community"
           python scripts/verify_mac.py
+      - name: 保存失败阶段的隔离验收日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: community-mac-diagnostics
+          path: |
+            ${{ runner.temp }}/community/build/verification/*/RESULT.md
+            ${{ runner.temp }}/community/build/verification/*/*.log
+          retention-days: 7
